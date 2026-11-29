@@ -22,32 +22,6 @@ jobs:
           mkdir -p app/src/main/res/mipmap-anydpi-v26
           mkdir -p app/src/main/res/values
           mkdir -p app/src/main/res/values-night
-          cat > settings.gradle <<'BOIGHOR_EOF'
-          pluginManagement {
-              repositories {
-                  google()
-                  mavenCentral()
-                  gradlePluginPortal()
-              }
-          }
-          dependencyResolutionManagement {
-              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-          }
-          rootProject.name = "Boighor"
-          include ':app'
-          BOIGHOR_EOF
-          cat > build.gradle <<'BOIGHOR_EOF'
-          plugins {
-              id 'com.android.application' version '8.5.2' apply false
-          }
-          BOIGHOR_EOF
-          cat > gradle.properties <<'BOIGHOR_EOF'
-          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
-          BOIGHOR_EOF
           cat > app/build.gradle <<'BOIGHOR_EOF'
           plugins {
               id 'com.android.application'
@@ -61,8 +35,8 @@ jobs:
                   applicationId 'com.boighor.app'
                   minSdk 26
                   targetSdk 34
-                  versionCode 2
-                  versionName '2.0'
+                  versionCode 3
+                  versionName '3.0'
               }
 
               // স্থায়ী সই-চাবি: এতে পরের আপডেটগুলো পুরোনো অ্যাপের ওপরেই ইনস্টল হবে, বই মুছবে না
@@ -94,8 +68,10 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'BOIGHOR_EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <!-- কোনো বিশেষ অনুমতি লাগে না: বই বাছাই হয় সিস্টেমের নিজস্ব ফাইল-পিকারে -->
               <application
                   android:allowBackup="false"
+                  android:largeHeap="true"
                   android:icon="@mipmap/ic_launcher"
                   android:label="আমার বইঘর"
                   android:theme="@style/AppTheme">
@@ -118,129 +94,216 @@ jobs:
                       android:exported="false"
                       android:screenOrientation="portrait"
                       android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+
+                  <!-- সেটিংস ও ট্র্যাশ -->
+                  <activity
+                      android:name=".SettingsActivity"
+                      android:exported="false"
+                      android:screenOrientation="portrait"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
               </application>
           </manifest>
           BOIGHOR_EOF
-          cat > app/src/main/java/com/boighor/app/Palette.java <<'BOIGHOR_EOF'
+          cat > app/src/main/java/com/boighor/app/Annotations.java <<'BOIGHOR_EOF'
           package com.boighor.app;
 
-          import android.app.Activity;
-          import android.content.Context;
-          import android.content.SharedPreferences;
-          import android.content.res.Configuration;
-          import android.graphics.Typeface;
-          import android.graphics.drawable.GradientDrawable;
-          import android.view.View;
-          import android.widget.FrameLayout;
-          import android.widget.TextView;
+          import android.graphics.Path;
 
-          /** রং (হালকা/গাঢ় থিম) এবং ছোট সাহায্যকারী ফাংশন। */
-          final class Palette {
-              final boolean dark;
-              final int bg, card, line, text, muted, accent, onAccent;
+          import java.io.BufferedInputStream;
+          import java.io.BufferedOutputStream;
+          import java.io.DataInputStream;
+          import java.io.DataOutputStream;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.util.ArrayList;
+          import java.util.Arrays;
 
-              Palette(boolean dark) {
-                  this.dark = dark;
-                  if (dark) {
-                      bg = 0xFF101113;
-                      card = 0xFF1B1D20;
-                      line = 0xFF2C2F34;
-                      text = 0xFFF2F3F5;
-                      muted = 0xFF9EA3AB;
-                      accent = 0xFF4FC9A0;
-                      onAccent = 0xFF07251B;
-                  } else {
-                      bg = 0xFFF6F6F4;
-                      card = 0xFFFFFFFF;
-                      line = 0xFFE3E3DE;
-                      text = 0xFF17181A;
-                      muted = 0xFF6B6F76;
-                      accent = 0xFF1F7A5C;
-                      onAccent = 0xFFFFFFFF;
-                  }
-              }
+          /**
+           * একটি বইয়ের সব হাতে-আঁকা দাগ (পেন্সিল, কলম, হাইলাইট)।
+           * দাগগুলো আলাদা ফাইলে থাকে, তাই আসল PDF-এর মান একটুও বদলায় না।
+           * জায়গা মাপা হয় পৃষ্ঠার প্রস্থের তুলনায় (০ থেকে ১), তাই যেকোনো জুমে ঠিক জায়গায় বসে।
+           */
+          final class Annotations {
+              static final int PENCIL = 1, PEN = 2, HILITE = 3;
 
-              /** সেভ করা থিম পড়ে। কিছু সেভ না থাকলে ফোনের থিম অনুসরণ করে। */
-              static Palette load(Context c) {
-                  SharedPreferences p = c.getSharedPreferences("boighor_ui", Context.MODE_PRIVATE);
-                  int night = c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-                  boolean systemDark = night == Configuration.UI_MODE_NIGHT_YES;
-                  return new Palette(p.getBoolean("dark", systemDark));
-              }
+              static final class Stroke {
+                  int page;
+                  int kind;
+                  int color;
+                  float width;                 // পৃষ্ঠার প্রস্থের তুলনায়
+                  float[] pts = new float[32]; // x, y, x, y ...
+                  int n;                       // ব্যবহৃত ফ্লোটের সংখ্যা
+                  private Path path;
 
-              /** হালকা <-> গাঢ় বদলায় (এরপর activity.recreate() ডাকতে হবে)। */
-              void toggle(Context c) {
-                  c.getSharedPreferences("boighor_ui", Context.MODE_PRIVATE)
-                          .edit().putBoolean("dark", !dark).apply();
-              }
-
-              static int dp(Context c, int v) {
-                  return Math.round(v * c.getResources().getDisplayMetrics().density);
-              }
-
-              GradientDrawable box(Context c, int fill, int stroke, int radiusDp) {
-                  GradientDrawable g = new GradientDrawable();
-                  g.setColor(fill);
-                  g.setCornerRadius(dp(c, radiusDp));
-                  if (stroke != 0) {
-                      g.setStroke(dp(c, 1), stroke);
-                  }
-                  return g;
-              }
-
-              int dialogTheme() {
-                  return dark ? android.R.style.Theme_Material_Dialog_Alert
-                          : android.R.style.Theme_Material_Light_Dialog_Alert;
-              }
-
-              /** স্ট্যাটাস বার ও নেভিগেশন বারের রং থিমের সঙ্গে মেলায়। */
-              void applyWindow(Activity a) {
-                  a.getWindow().setStatusBarColor(bg);
-                  a.getWindow().setNavigationBarColor(bg);
-                  int flags = 0;
-                  if (!dark) {
-                      flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-                  }
-                  a.getWindow().getDecorView().setSystemUiVisibility(flags);
-              }
-
-              /** সাধারণ লেখা। */
-              static TextView tv(Context c, String s, int sp, int color, boolean bold) {
-                  TextView t = new TextView(c);
-                  t.setText(s);
-                  t.setTextSize(sp);
-                  t.setTextColor(color);
-                  if (bold) {
-                      t.setTypeface(Typeface.DEFAULT_BOLD);
-                  }
-                  return t;
-              }
-
-              /** গোল-কোণা ছোট আইকন বোতাম। */
-              View iconButton(Context c, int kind, String desc, View.OnClickListener l) {
-                  FrameLayout f = new FrameLayout(c);
-                  f.setBackground(box(c, card, line, 12));
-                  f.addView(new IconView(c, kind, text),
-                          new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
-                                  FrameLayout.LayoutParams.MATCH_PARENT));
-                  f.setContentDescription(desc);
-                  f.setOnClickListener(l);
-                  return f;
-              }
-
-              /** ইংরেজি সংখ্যা -> বাংলা সংখ্যা। */
-              static String bn(long n) {
-                  String s = Long.toString(n);
-                  StringBuilder b = new StringBuilder();
-                  for (int i = 0; i < s.length(); i++) {
-                      char ch = s.charAt(i);
-                      if (ch >= '0' && ch <= '9') {
-                          b.append((char) ('\u09E6' + (ch - '0')));
-                      } else {
-                          b.append(ch);
+                  void add(float x, float y) {
+                      if (n + 2 > pts.length) {
+                          pts = Arrays.copyOf(pts, pts.length * 2);
+                      }
+                      pts[n++] = x;
+                      pts[n++] = y;
+                      if (path != null) {
+                          path.lineTo(x, y);
                       }
                   }
-                  return b.toString();
+
+                  Path path() {
+                      if (path == null) {
+                          path = new Path();
+                          if (n >= 2) {
+                              path.moveTo(pts[0], pts[1]);
+                              if (n == 2) {
+                                  path.lineTo(pts[0] + 0.00002f, pts[1]);   // একটি ফোঁটা
+                              }
+                              for (int i = 2; i + 1 < n; i += 2) {
+                                  path.lineTo(pts[i], pts[i + 1]);
+                              }
+                          }
+                      }
+                      return path;
+                  }
+
+                  /** (x, y) বিন্দু এই দাগের r দূরত্বের মধ্যে আছে কিনা। */
+                  boolean near(float x, float y, float r) {
+                      float r2 = r * r;
+                      if (n == 2) {
+                          float dx = x - pts[0];
+                          float dy = y - pts[1];
+                          return dx * dx + dy * dy <= r2;
+                      }
+                      for (int i = 2; i + 1 < n; i += 2) {
+                          float x1 = pts[i - 2];
+                          float y1 = pts[i - 1];
+                          float x2 = pts[i];
+                          float y2 = pts[i + 1];
+                          float dx = x2 - x1;
+                          float dy = y2 - y1;
+                          float len2 = dx * dx + dy * dy;
+                          float t = len2 == 0f ? 0f : ((x - x1) * dx + (y - y1) * dy) / len2;
+                          t = Math.max(0f, Math.min(1f, t));
+                          float qx = x1 + t * dx - x;
+                          float qy = y1 + t * dy - y;
+                          if (qx * qx + qy * qy <= r2) {
+                              return true;
+                          }
+                      }
+                      return false;
+                  }
+              }
+
+              /** পূর্বাবস্থার জন্য একটি কাজের হিসাব। */
+              private static final class Op {
+                  boolean added;   // true = দাগ যোগ হয়েছিল, false = দাগ মোছা হয়েছিল
+                  ArrayList<Stroke> list = new ArrayList<Stroke>();
+              }
+
+              final ArrayList<Stroke> strokes = new ArrayList<Stroke>();
+              private final ArrayList<Op> undoList = new ArrayList<Op>();
+              private final File file;
+
+              Annotations(File f) {
+                  file = f;
+                  load();
+              }
+
+              void recordAdd(Stroke s) {
+                  Op o = new Op();
+                  o.added = true;
+                  o.list.add(s);
+                  undoList.add(o);
+              }
+
+              void recordErase(ArrayList<Stroke> removed) {
+                  Op o = new Op();
+                  o.added = false;
+                  o.list.addAll(removed);
+                  undoList.add(o);
+              }
+
+              /** ইরেজার: (x, y)-এর কাছের দাগগুলো তালিকা থেকে সরিয়ে into-তে রাখে। */
+              boolean eraseAt(int page, float x, float y, float r, ArrayList<Stroke> into) {
+                  boolean any = false;
+                  for (int i = strokes.size() - 1; i >= 0; i--) {
+                      Stroke s = strokes.get(i);
+                      if (s.page == page && s.near(x, y, r + s.width / 2f)) {
+                          strokes.remove(i);
+                          into.add(s);
+                          any = true;
+                      }
+                  }
+                  return any;
+              }
+
+              void clearPage(int page) {
+                  ArrayList<Stroke> gone = new ArrayList<Stroke>();
+                  for (int i = strokes.size() - 1; i >= 0; i--) {
+                      if (strokes.get(i).page == page) {
+                          gone.add(strokes.remove(i));
+                      }
+                  }
+                  if (!gone.isEmpty()) {
+                      recordErase(gone);
+                  }
+              }
+
+              boolean undo() {
+                  if (undoList.isEmpty()) {
+                      return false;
+                  }
+                  Op o = undoList.remove(undoList.size() - 1);
+                  if (o.added) {
+                      strokes.removeAll(o.list);
+                  } else {
+                      strokes.addAll(o.list);
+                  }
+                  return true;
+              }
+
+              void save() {
+                  try (DataOutputStream o = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(file)))) {
+                      o.writeInt(1);
+                      o.writeInt(strokes.size());
+                      for (Stroke s : strokes) {
+                          o.writeInt(s.page);
+                          o.writeInt(s.kind);
+                          o.writeInt(s.color);
+                          o.writeFloat(s.width);
+                          o.writeInt(s.n);
+                          for (int i = 0; i < s.n; i++) {
+                              o.writeFloat(s.pts[i]);
+                          }
+                      }
+                  } catch (Exception e) {
+                      // সেভ না হলে পরের বার আবার চেষ্টা হবে
+                  }
+              }
+
+              private void load() {
+                  if (!file.exists()) {
+                      return;
+                  }
+                  try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(file)))) {
+                      if (in.readInt() != 1) {
+                          return;
+                      }
+                      int count = in.readInt();
+                      for (int k = 0; k < count; k++) {
+                          Stroke s = new Stroke();
+                          s.page = in.readInt();
+                          s.kind = in.readInt();
+                          s.color = in.readInt();
+                          s.width = in.readFloat();
+                          int n = in.readInt();
+                          s.pts = new float[Math.max(32, n)];
+                          for (int i = 0; i < n; i++) {
+                              s.pts[i] = in.readFloat();
+                          }
+                          s.n = n;
+                          strokes.add(s);
+                      }
+                  } catch (Exception e) {
+                      // নষ্ট ফাইল হলে যতটুকু পড়া গেছে ততটুকুই থাকবে
+                  }
               }
           }
           BOIGHOR_EOF
@@ -255,7 +318,7 @@ jobs:
 
           /** কোডে আঁকা সরল আইকন: ＋ − ← সূর্য চাঁদ। */
           final class IconView extends View {
-              static final int PLUS = 0, MINUS = 1, BACK = 2, SUN = 3, MOON = 4;
+              static final int PLUS = 0, MINUS = 1, BACK = 2, SUN = 3, MOON = 4, PENCIL = 5;
 
               private final int kind;
               private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -267,6 +330,11 @@ jobs:
                   p.setStyle(Paint.Style.STROKE);
                   p.setStrokeCap(Paint.Cap.ROUND);
                   p.setStrokeJoin(Paint.Join.ROUND);
+              }
+
+              void setColor(int color) {
+                  p.setColor(color);
+                  invalidate();
               }
 
               @Override
@@ -296,6 +364,12 @@ jobs:
                           c.drawLine(cx + ca * r * 1.2f, cy + sa * r * 1.2f,
                                   cx + ca * r * 1.6f, cy + sa * r * 1.6f, p);
                       }
+                  } else if (kind == PENCIL) {
+                      p.setStrokeWidth(s * 0.12f);
+                      c.drawLine(cx + r * 1.0f, cy - r * 1.0f, cx - r * 0.6f, cy + r * 0.6f, p);
+                      p.setStrokeWidth(s * 0.07f);
+                      c.drawLine(cx - r * 0.6f, cy + r * 0.6f, cx - r * 1.1f, cy + r * 1.1f, p);
+                      c.drawLine(cx - r * 1.2f, cy + r * 1.45f, cx + r * 0.4f, cy + r * 1.45f, p);
                   } else {
                       Path moon = new Path();
                       moon.addCircle(cx, cy, r * 1.3f, Path.Direction.CW);
@@ -309,225 +383,28 @@ jobs:
               }
           }
           BOIGHOR_EOF
-          cat > app/src/main/java/com/boighor/app/Store.java <<'BOIGHOR_EOF'
-          package com.boighor.app;
-
-          import android.content.Context;
-
-          import org.json.JSONArray;
-          import org.json.JSONObject;
-
-          import java.io.File;
-          import java.util.ArrayList;
-
-          /**
-           * বিভাগ আর বইয়ের তালিকা মনে রাখে।
-           * বইয়ের আসল ফাইল থাকে অ্যাপের নিজস্ব "boighor" ফোল্ডারে।
-           */
-          final class Store {
-              static final class Cat {
-                  String id;
-                  String name;
-              }
-
-              static final class Book {
-                  String id;
-                  String title;
-                  String file;
-                  String cat = "";   // বিভাগের id; ফাঁকা মানে কোনো বিভাগ নেই
-                  int last;          // শেষ কোন পৃষ্ঠা পর্যন্ত পড়া হয়েছে (০ থেকে শুরু)
-              }
-
-              private static Store inst;
-
-              static synchronized Store get(Context c) {
-                  if (inst == null) {
-                      inst = new Store(c);
-                  }
-                  return inst;
-              }
-
-              final ArrayList<Cat> cats = new ArrayList<Cat>();
-              final ArrayList<Book> books = new ArrayList<Book>();
-              private final Context ctx;
-
-              private Store(Context c) {
-                  ctx = c.getApplicationContext();
-                  load();
-              }
-
-              File dir() {
-                  File d = new File(ctx.getFilesDir(), "boighor");
-                  if (!d.exists()) {
-                      d.mkdirs();
-                  }
-                  return d;
-              }
-
-              static String newId() {
-                  return Long.toString(System.currentTimeMillis(), 36)
-                          + Integer.toString((int) (Math.random() * 1000), 36);
-              }
-
-              /** নতুন বই তৈরি করে (এখনো তালিকায় যোগ হয়নি)। */
-              Book newBook(String title, String cat) {
-                  Book b = new Book();
-                  b.id = newId();
-                  b.title = title;
-                  b.cat = cat == null ? "" : cat;
-                  b.file = new File(dir(), b.id + ".pdf").getAbsolutePath();
-                  return b;
-              }
-
-              Cat addCat(String name) {
-                  Cat c = new Cat();
-                  c.id = newId();
-                  c.name = name;
-                  cats.add(c);
-                  save();
-                  return c;
-              }
-
-              Book book(String id) {
-                  for (Book b : books) {
-                      if (b.id.equals(id)) {
-                          return b;
-                      }
-                  }
-                  return null;
-              }
-
-              Cat cat(String id) {
-                  for (Cat c : cats) {
-                      if (c.id.equals(id)) {
-                          return c;
-                      }
-                  }
-                  return null;
-              }
-
-              void removeBook(Book b) {
-                  new File(b.file).delete();
-                  books.remove(b);
-                  save();
-              }
-
-              /** বিভাগ মুছলে বইগুলো থেকে যায়, শুধু "বিভাগ ছাড়া" হয়ে যায়। */
-              void removeCat(Cat c) {
-                  for (Book b : books) {
-                      if (b.cat.equals(c.id)) {
-                          b.cat = "";
-                      }
-                  }
-                  cats.remove(c);
-                  save();
-              }
-
-              /** তালিকায় নেই এমন অর্ধেক কপি হওয়া ফাইল মুছে ফেলে। */
-              void cleanup() {
-                  File[] files = dir().listFiles();
-                  if (files == null) {
-                      return;
-                  }
-                  for (File f : files) {
-                      boolean used = false;
-                      for (Book b : books) {
-                          if (b.file.equals(f.getAbsolutePath())) {
-                              used = true;
-                          }
-                      }
-                      if (!used) {
-                          f.delete();
-                      }
-                  }
-              }
-
-              private void load() {
-                  cats.clear();
-                  books.clear();
-                  try {
-                      String raw = ctx.getSharedPreferences("boighor_data", Context.MODE_PRIVATE).getString("json", "{}");
-                      JSONObject root = new JSONObject(raw);
-                      JSONArray ca = root.optJSONArray("cats");
-                      if (ca != null) {
-                          for (int i = 0; i < ca.length(); i++) {
-                              JSONObject o = ca.getJSONObject(i);
-                              Cat c = new Cat();
-                              c.id = o.getString("id");
-                              c.name = o.getString("name");
-                              cats.add(c);
-                          }
-                      }
-                      JSONArray ba = root.optJSONArray("books");
-                      if (ba != null) {
-                          for (int i = 0; i < ba.length(); i++) {
-                              JSONObject o = ba.getJSONObject(i);
-                              Book b = new Book();
-                              b.id = o.getString("id");
-                              b.title = o.getString("t");
-                              b.file = o.getString("f");
-                              b.cat = o.optString("c", "");
-                              b.last = o.optInt("l", 0);
-                              books.add(b);
-                          }
-                      }
-                  } catch (Exception e) {
-                      // সেভ করা তথ্য নষ্ট হলে ফাঁকা থেকে শুরু
-                  }
-              }
-
-              synchronized void save() {
-                  try {
-                      JSONArray ca = new JSONArray();
-                      for (Cat c : cats) {
-                          JSONObject o = new JSONObject();
-                          o.put("id", c.id);
-                          o.put("name", c.name);
-                          ca.put(o);
-                      }
-                      JSONArray ba = new JSONArray();
-                      for (Book b : books) {
-                          JSONObject o = new JSONObject();
-                          o.put("id", b.id);
-                          o.put("t", b.title);
-                          o.put("f", b.file);
-                          o.put("c", b.cat);
-                          o.put("l", b.last);
-                          ba.put(o);
-                      }
-                      JSONObject root = new JSONObject();
-                      root.put("cats", ca);
-                      root.put("books", ba);
-                      ctx.getSharedPreferences("boighor_data", Context.MODE_PRIVATE)
-                              .edit().putString("json", root.toString()).apply();
-                  } catch (Exception e) {
-                      // ignore
-                  }
-              }
-          }
-          BOIGHOR_EOF
           cat > app/src/main/java/com/boighor/app/MainActivity.java <<'BOIGHOR_EOF'
           package com.boighor.app;
 
           import android.app.Activity;
-          import android.app.AlertDialog;
-          import android.app.ProgressDialog;
           import android.content.ClipData;
           import android.content.Intent;
           import android.database.Cursor;
           import android.net.Uri;
           import android.os.Bundle;
           import android.provider.OpenableColumns;
+          import android.provider.Settings;
+          import android.text.InputType;
+          import android.view.GestureDetector;
           import android.view.Gravity;
+          import android.view.MotionEvent;
           import android.view.View;
           import android.view.ViewGroup;
-          import android.widget.EditText;
           import android.widget.FrameLayout;
           import android.widget.HorizontalScrollView;
           import android.widget.LinearLayout;
           import android.widget.ScrollView;
           import android.widget.TextView;
-          import android.widget.Toast;
 
           import java.io.File;
           import java.io.FileOutputStream;
@@ -536,12 +413,15 @@ jobs:
           import java.io.OutputStream;
           import java.util.ArrayList;
           import java.util.Locale;
-          import java.util.function.Consumer;
 
-          /** হোম পেজ: অ্যাপের নাম, ＋ বোতাম, বিভাগের সারি আর বইয়ের তালিকা। */
+          /**
+           * হোম পেজ: অ্যাপের নাম (দুবার ট্যাপে সেটিংস), থিম বোতাম, ＋ বোতাম,
+           * বিভাগের সারি আর বাছাই করা বিভাগের বইয়ের তালিকা।
+           */
           public class MainActivity extends Activity {
 
               private static final int REQ_PICK = 1;
+              private static final int REQ_PERM = 2;
               private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
               private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
 
@@ -550,8 +430,10 @@ jobs:
 
               private Palette pal;
               private Store store;
-              private String sel = "";          // এখন খোলা বিভাগের id; ফাঁকা = "সব"
+              private String sel = "";          // এখন খোলা বিভাগের id; ফাঁকা = কোনো বিভাগই নেই
               private String pendingCat = "";   // নতুন বই যে বিভাগে যাবে
+              private boolean homeBuilt = false;
+              private HorizontalScrollView hsv;
               private LinearLayout chips;       // বিভাগের সারি
               private LinearLayout listBox;     // বইয়ের তালিকা
 
@@ -568,13 +450,93 @@ jobs:
                   if (!busy) {
                       store.cleanup();
                   }
-                  sel = getSharedPreferences("boighor_ui", MODE_PRIVATE).getString("sel", "");
-                  if (!sel.isEmpty() && store.cat(sel) == null) {
-                      sel = "";
+                  start();
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  if (homeBuilt) {
+                      ensureSel();
+                      renderChips();
+                      renderBooks();
+                  } else {
+                      start();
                   }
+              }
+
+              /** আগে অনুমতি যাচাই, তারপর হোম পেজ। */
+              private void start() {
+                  if (!Permissions.missing(this).isEmpty()) {
+                      homeBuilt = false;
+                      showGate();
+                      return;
+                  }
+                  sel = getSharedPreferences("boighor_ui", MODE_PRIVATE).getString("sel", "");
+                  ensureSel();
                   setContentView(buildRoot());
+                  homeBuilt = true;
                   renderChips();
                   renderBooks();
+              }
+
+              private void ensureSel() {
+                  if (store.cat(sel) == null) {
+                      sel = store.cats.isEmpty() ? "" : store.cats.get(0).id;
+                  }
+              }
+
+              // ------------------------------------------------------------ অনুমতির পর্দা
+
+              private void showGate() {
+                  final ArrayList<String> miss = Permissions.missing(this);
+                  boolean blocked = false;
+                  for (String p : miss) {
+                      if (!shouldShowRequestPermissionRationale(p)
+                              && getSharedPreferences("boighor_ui", MODE_PRIVATE).getBoolean("asked_" + p, false)) {
+                          blocked = true;
+                      }
+                  }
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setGravity(Gravity.CENTER_VERTICAL);
+                  root.setBackgroundColor(pal.bg);
+                  root.setFitsSystemWindows(true);
+                  root.setPadding(dp(28), dp(24), dp(28), dp(24));
+                  root.addView(Palette.tv(this, "কয়েকটি অনুমতি দরকার", 24, pal.text, true));
+                  TextView why = Palette.tv(this, "অ্যাপ চালু করতে নিচের অনুমতিগুলো দিতে হবে:", 15, pal.muted, false);
+                  why.setPadding(0, dp(10), 0, dp(14));
+                  root.addView(why);
+                  for (String p : miss) {
+                      TextView t = Palette.tv(this, "• " + Permissions.reason(p), 16, pal.text, false);
+                      t.setPadding(0, dp(4), 0, dp(4));
+                      root.addView(t);
+                  }
+                  TextView must = Palette.tv(this, "সবগুলো অনুমতি না দিলে অ্যাপ চলবে না।", 14, pal.muted, true);
+                  must.setPadding(0, dp(16), 0, dp(20));
+                  root.addView(must);
+                  final boolean goSettings = blocked;
+                  TextView btn = Ui.button(this, pal, goSettings ? "সেটিংসে গিয়ে অনুমতি দিন" : "অনুমতি দিন", 1);
+                  btn.setOnClickListener(v -> {
+                      if (goSettings) {
+                          Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                          i.setData(Uri.parse("package:" + getPackageName()));
+                          startActivity(i);
+                      } else {
+                          for (String p : miss) {
+                              getSharedPreferences("boighor_ui", MODE_PRIVATE).edit().putBoolean("asked_" + p, true).apply();
+                          }
+                          requestPermissions(miss.toArray(new String[0]), REQ_PERM);
+                      }
+                  });
+                  root.addView(btn, new LinearLayout.LayoutParams(MATCH, WRAP));
+                  setContentView(root);
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+                  start();
               }
 
               // ------------------------------------------------------------ পর্দা সাজানো
@@ -585,12 +547,27 @@ jobs:
                   root.setBackgroundColor(pal.bg);
                   root.setFitsSystemWindows(true);
 
-                  // ওপরের লাইন: নাম | থিম বোতাম | ＋ বোতাম
+                  // ওপরের লাইন: নাম (দুবার ট্যাপে সেটিংস) | থিম বোতাম | ＋ বোতাম
                   LinearLayout head = new LinearLayout(this);
                   head.setGravity(Gravity.CENTER_VERTICAL);
                   head.setPadding(dp(20), dp(14), dp(16), dp(6));
-                  head.addView(Palette.tv(this, "আমার বইঘর", 26, pal.text, true),
-                          new LinearLayout.LayoutParams(0, WRAP, 1f));
+
+                  TextView title = Palette.tv(this, "আমার বইঘর", 26, pal.text, true);
+                  title.setPadding(0, dp(8), dp(12), dp(8));
+                  final GestureDetector titleTap = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+                      @Override
+                      public boolean onDown(MotionEvent e) {
+                          return true;
+                      }
+
+                      @Override
+                      public boolean onDoubleTap(MotionEvent e) {
+                          startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+                          return true;
+                      }
+                  });
+                  title.setOnTouchListener((v, ev) -> titleTap.onTouchEvent(ev));
+                  head.addView(title, new LinearLayout.LayoutParams(0, WRAP, 1f));
 
                   View themeBtn = pal.iconButton(this, pal.dark ? IconView.SUN : IconView.MOON,
                           "হালকা বা গাঢ় থিম", v -> {
@@ -606,7 +583,7 @@ jobs:
                   root.addView(head, new LinearLayout.LayoutParams(MATCH, WRAP));
 
                   // বিভাগের সারি (বাঁ থেকে ডানে, স্ক্রল করা যায়)
-                  HorizontalScrollView hsv = new HorizontalScrollView(this);
+                  hsv = new HorizontalScrollView(this);
                   hsv.setHorizontalScrollBarEnabled(false);
                   chips = new LinearLayout(this);
                   chips.setPadding(dp(16), dp(8), dp(16), dp(8));
@@ -625,28 +602,26 @@ jobs:
 
               private void renderChips() {
                   chips.removeAllViews();
-                  chips.addView(chip("সব", "", null));
+                  hsv.setVisibility(store.cats.isEmpty() ? View.GONE : View.VISIBLE);
                   for (Store.Cat c : store.cats) {
-                      chips.addView(chip(c.name, c.id, c));
+                      chips.addView(chip(c));
                   }
               }
 
-              private View chip(String label, final String id, final Store.Cat cat) {
-                  boolean on = sel.equals(id);
-                  TextView t = Palette.tv(this, label, 15, on ? pal.onAccent : pal.text, on);
+              private View chip(final Store.Cat cat) {
+                  boolean on = sel.equals(cat.id);
+                  TextView t = Palette.tv(this, cat.name, 15, on ? pal.onAccent : pal.text, on);
                   t.setGravity(Gravity.CENTER);
                   t.setPadding(dp(18), 0, dp(18), 0);
                   t.setBackground(pal.box(this, on ? pal.accent : pal.card, on ? pal.accent : pal.line, 20));
                   LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WRAP, dp(40));
                   lp.rightMargin = dp(8);
                   t.setLayoutParams(lp);
-                  t.setOnClickListener(v -> select(id));
-                  if (cat != null) {
-                      t.setOnLongClickListener(v -> {
-                          confirmDeleteCat(cat);
-                          return true;
-                      });
-                  }
+                  t.setOnClickListener(v -> select(cat.id));
+                  t.setOnLongClickListener(v -> {
+                      confirmDeleteCat(cat);
+                      return true;
+                  });
                   return t;
               }
 
@@ -659,12 +634,8 @@ jobs:
 
               private void renderBooks() {
                   listBox.removeAllViews();
-                  int count = 0;
-                  for (final Store.Book b : store.books) {
-                      if (!sel.isEmpty() && !sel.equals(b.cat)) {
-                          continue;
-                      }
-                      count++;
+                  ArrayList<Store.Book> shown = store.inCat(sel);
+                  for (final Store.Book b : shown) {
                       FrameLayout row = new FrameLayout(this);
                       row.setBackground(pal.box(this, pal.card, pal.line, 14));
                       TextView t = Palette.tv(this, b.title, 16, pal.text, true);
@@ -679,10 +650,13 @@ jobs:
                       lp.bottomMargin = dp(10);
                       listBox.addView(row, lp);
                   }
-                  if (count == 0) {
-                      TextView e = Palette.tv(this, "এখনো কোনো বই নেই।\nওপরের ＋ চেপে বই যোগ করুন।", 16, pal.muted, false);
+                  if (shown.isEmpty()) {
+                      String msg = store.cats.isEmpty()
+                              ? "এখনো কোনো বিভাগ নেই।\nওপরের ＋ চেপে প্রথম বিভাগ বানান।"
+                              : "এই বিভাগে এখনো বই নেই।\nওপরের ＋ চেপে বই যোগ করুন।";
+                      TextView e = Palette.tv(this, msg, 16, pal.muted, false);
                       e.setGravity(Gravity.CENTER);
-                      e.setPadding(dp(24), dp(48), dp(24), dp(24));
+                      e.setPadding(dp(24), dp(56), dp(24), dp(24));
                       listBox.addView(e, new LinearLayout.LayoutParams(MATCH, WRAP));
                   }
               }
@@ -695,98 +669,80 @@ jobs:
 
               // ------------------------------------------------------------ ＋ মেনু
 
-              private AlertDialog.Builder dialog() {
-                  return new AlertDialog.Builder(this, pal.dialogTheme());
-              }
-
               private void showAddMenu() {
-                  dialog().setItems(new CharSequence[]{"নতুন বিভাগ", "বই যোগ করুন"}, (d, which) -> {
+                  Store.Cat cur = store.cat(sel);
+                  String addLabel = cur == null ? "বই যোগ করুন" : "বই যোগ করুন (" + cur.name + ")";
+                  Ui.choose(this, pal, null, new String[]{"নতুন বিভাগ", addLabel}, which -> {
                       if (which == 0) {
-                          newCategory();
+                          newCategory(null);
                       } else {
                           addBooks();
                       }
-                  }).show();
+                  });
               }
 
-              private void newCategory() {
-                  final EditText et = new EditText(this);
-                  et.setSingleLine(true);
-                  et.setHint("যেমন: গণিত");
-                  et.setTextColor(pal.text);
-                  et.setHintTextColor(pal.muted);
-                  FrameLayout box = new FrameLayout(this);
-                  box.setPadding(dp(20), dp(8), dp(20), 0);
-                  box.addView(et, new FrameLayout.LayoutParams(MATCH, WRAP));
-                  dialog().setTitle("নতুন বিভাগ").setView(box)
-                          .setPositiveButton("যোগ করুন", (d, w) -> {
-                              String name = et.getText().toString().trim();
-                              if (!name.isEmpty()) {
-                                  Store.Cat c = store.addCat(name);
-                                  select(c.id);
-                              }
-                          })
-                          .setNegativeButton("থাক", null)
-                          .show();
+              private void newCategory(String why) {
+                  Ui.input(this, pal, "নতুন বিভাগ", why, "যেমন: গণিত", InputType.TYPE_CLASS_TEXT, "যোগ করুন", name -> {
+                      Store.Cat c = store.addCat(name);
+                      select(c.id);
+                  });
               }
 
               private void addBooks() {
-                  if (!sel.isEmpty()) {
-                      pick(sel);                       // খোলা বিভাগেই যাবে
-                  } else if (store.cats.isEmpty()) {
-                      pick("");                        // কোনো বিভাগ নেই
+                  if (store.cat(sel) == null) {
+                      newCategory("বই রাখার জন্য আগে একটি বিভাগ বানান।");
                   } else {
-                      chooseCategory("কোন বিভাগে রাখবেন?", id -> pick(id));
+                      pick(sel);
                   }
-              }
-
-              private void chooseCategory(String title, final Consumer<String> done) {
-                  final int n = store.cats.size();
-                  CharSequence[] items = new CharSequence[n + 1];
-                  for (int i = 0; i < n; i++) {
-                      items[i] = store.cats.get(i).name;
-                  }
-                  items[n] = "বিভাগ ছাড়া";
-                  dialog().setTitle(title).setItems(items, (d, which) ->
-                          done.accept(which < n ? store.cats.get(which).id : "")).show();
               }
 
               private void bookMenu(final Store.Book b) {
-                  dialog().setTitle(b.title)
-                          .setItems(new CharSequence[]{"অন্য বিভাগে নিন", "মুছুন"}, (d, which) -> {
-                              if (which == 0) {
-                                  chooseCategory("কোন বিভাগে নেবেন?", id -> {
-                                      b.cat = id;
-                                      store.save();
+                  Ui.choose(this, pal, b.title, new String[]{"অন্য বিভাগে নিন", "মুছুন"}, which -> {
+                      if (which == 0) {
+                          moveBook(b);
+                      } else {
+                          Ui.confirm(this, pal, "বইটি মুছবেন?",
+                                  "“" + b.title + "” আগে ট্র্যাশে যাবে। সেটিংস থেকে ট্র্যাশ দেখে ফিরিয়ে আনা বা চিরতরে মুছে ফেলা যাবে।",
+                                  "ট্র্যাশে পাঠান", "থাক", true, () -> {
+                                      store.trash(b);
                                       renderBooks();
+                                      Ui.toast(this, pal, "ট্র্যাশে পাঠানো হয়েছে");
                                   });
-                              } else {
-                                  dialog().setTitle(b.title)
-                                          .setMessage("অ্যাপ থেকে মুছবেন? ফোনে আপনার আসল ফাইলটি মুছবে না।")
-                                          .setPositiveButton("মুছুন", (d2, w2) -> {
-                                              store.removeBook(b);
-                                              renderBooks();
-                                          })
-                                          .setNegativeButton("থাক", null)
-                                          .show();
-                              }
-                          }).show();
+                      }
+                  });
+              }
+
+              private void moveBook(final Store.Book b) {
+                  final ArrayList<Store.Cat> others = new ArrayList<Store.Cat>();
+                  for (Store.Cat c : store.cats) {
+                      if (!c.id.equals(b.cat)) {
+                          others.add(c);
+                      }
+                  }
+                  if (others.isEmpty()) {
+                      Ui.toast(this, pal, "আর কোনো বিভাগ নেই");
+                      return;
+                  }
+                  String[] names = new String[others.size()];
+                  for (int i = 0; i < names.length; i++) {
+                      names[i] = others.get(i).name;
+                  }
+                  Ui.choose(this, pal, "কোন বিভাগে নেবেন?", names, idx -> {
+                      b.cat = others.get(idx).id;
+                      store.save();
+                      renderBooks();
+                  });
               }
 
               private void confirmDeleteCat(final Store.Cat c) {
-                  dialog().setTitle(c.name)
-                          .setMessage("এই বিভাগ মুছবেন? বইগুলো মুছবে না, “সব”-এ থাকবে।")
-                          .setPositiveButton("মুছুন", (d, w) -> {
+                  Ui.confirm(this, pal, "বিভাগ মুছবেন?",
+                          "“" + c.name + "” বিভাগ মুছে যাবে আর এর সব বই ট্র্যাশে যাবে।",
+                          "মুছুন", "থাক", true, () -> {
                               store.removeCat(c);
-                              if (sel.equals(c.id)) {
-                                  select("");
-                              } else {
-                                  renderChips();
-                                  renderBooks();
-                              }
-                          })
-                          .setNegativeButton("থাক", null)
-                          .show();
+                              ensureSel();
+                              renderChips();
+                              renderBooks();
+                          });
               }
 
               // ------------------------------------------------------------ বই বাছাই ও কপি
@@ -822,10 +778,7 @@ jobs:
 
               /** বইগুলো একে একে অ্যাপের নিজস্ব ফোল্ডারে কপি করে। */
               private void startImport(final ArrayList<Uri> uris, final String cat) {
-                  final ProgressDialog pd = new ProgressDialog(this, pal.dialogTheme());
-                  pd.setCancelable(false);
-                  pd.setMessage("প্রস্তুত হচ্ছে…");
-                  pd.show();
+                  final Ui.Prog pd = Ui.progress(this, pal, "বই যোগ হচ্ছে");
                   busy = true;
 
                   new Thread(() -> {
@@ -834,10 +787,9 @@ jobs:
                       for (int i = 0; i < uris.size(); i++) {
                           Uri u = uris.get(i);
                           String name = clean(queryName(u));
-                          final String head = "বই কপি হচ্ছে (" + Palette.bn(i + 1) + "/"
-                                  + Palette.bn(uris.size()) + ")\n" + name;
+                          final String head = "(" + Palette.bn(i + 1) + "/" + Palette.bn(uris.size()) + ") " + name;
                           Store.Book b = store.newBook(name, cat);
-                          runOnUiThread(() -> pd.setMessage(head));
+                          runOnUiThread(() -> pd.set(head, 0));
                           if (copy(u, new File(b.file), pd, head)) {
                               added.add(b);
                           } else {
@@ -851,24 +803,20 @@ jobs:
                           store.save();
                           busy = false;
                           pd.dismiss();
-                          if (!cat.isEmpty() && store.cat(cat) != null) {
-                              select(cat);
-                          } else {
-                              renderBooks();
-                          }
+                          select(cat);
                           String m = "";
                           if (ok > 0) {
                               m = Palette.bn(ok) + " টি বই যোগ হয়েছে। ";
                           }
                           if (bad > 0) {
-                              m += Palette.bn(bad) + " টি বই কপি করা যায়নি, ফোনে জায়গা কম হতে পারে।";
+                              m += Palette.bn(bad) + " টি কপি করা যায়নি, ফোনে জায়গা কম হতে পারে।";
                           }
-                          Toast.makeText(this, m.trim(), Toast.LENGTH_LONG).show();
+                          Ui.toast(this, pal, m.trim());
                       });
                   }).start();
               }
 
-              private boolean copy(Uri u, File out, final ProgressDialog pd, final String head) {
+              private boolean copy(Uri u, File out, final Ui.Prog pd, final String head) {
                   long total = querySize(u);
                   try (InputStream in = getContentResolver().openInputStream(u);
                        OutputStream os = new FileOutputStream(out)) {
@@ -886,7 +834,7 @@ jobs:
                               final int pct = (int) (done * 100 / total);
                               if (pct != lastPct) {
                                   lastPct = pct;
-                                  runOnUiThread(() -> pd.setMessage(head + " — " + Palette.bn(pct) + "%"));
+                                  runOnUiThread(() -> pd.set(head, pct));
                               }
                           }
                       }
@@ -946,315 +894,352 @@ jobs:
               }
           }
           BOIGHOR_EOF
-          cat > app/src/main/java/com/boighor/app/ReaderActivity.java <<'BOIGHOR_EOF'
+          cat > app/src/main/java/com/boighor/app/Palette.java <<'BOIGHOR_EOF'
           package com.boighor.app;
 
           import android.app.Activity;
-          import android.app.AlertDialog;
-          import android.graphics.Bitmap;
-          import android.graphics.Color;
-          import android.graphics.drawable.ColorDrawable;
-          import android.graphics.pdf.PdfRenderer;
-          import android.os.Bundle;
-          import android.os.ParcelFileDescriptor;
-          import android.text.InputType;
-          import android.text.TextUtils;
-          import android.util.LruCache;
-          import android.view.Gravity;
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.content.res.Configuration;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
           import android.view.View;
-          import android.view.ViewGroup;
-          import android.widget.AbsListView;
-          import android.widget.BaseAdapter;
-          import android.widget.EditText;
           import android.widget.FrameLayout;
-          import android.widget.HorizontalScrollView;
-          import android.widget.ImageView;
-          import android.widget.LinearLayout;
-          import android.widget.ListView;
           import android.widget.TextView;
-          import android.widget.Toast;
+
+          /** রং (হালকা/গাঢ় থিম) এবং ছোট সাহায্যকারী ফাংশন। */
+          final class Palette {
+              final boolean dark;
+              final int bg, card, line, text, muted, accent, onAccent;
+
+              Palette(boolean dark) {
+                  this.dark = dark;
+                  if (dark) {
+                      bg = 0xFF101113;
+                      card = 0xFF1B1D20;
+                      line = 0xFF2C2F34;
+                      text = 0xFFF2F3F5;
+                      muted = 0xFF9EA3AB;
+                      accent = 0xFF3A3A40;      // গাঢ় থিমে সবুজ নয়, ধূসর
+                      onAccent = 0xFFF2F3F5;
+                  } else {
+                      bg = 0xFFF6F6F4;
+                      card = 0xFFFFFFFF;
+                      line = 0xFFE3E3DE;
+                      text = 0xFF17181A;
+                      muted = 0xFF6B6F76;
+                      accent = 0xFF1F7A5C;
+                      onAccent = 0xFFFFFFFF;
+                  }
+              }
+
+              /** সেভ করা থিম পড়ে। কিছু সেভ না থাকলে ফোনের থিম অনুসরণ করে। */
+              static Palette load(Context c) {
+                  SharedPreferences p = c.getSharedPreferences("boighor_ui", Context.MODE_PRIVATE);
+                  int night = c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+                  boolean systemDark = night == Configuration.UI_MODE_NIGHT_YES;
+                  return new Palette(p.getBoolean("dark", systemDark));
+              }
+
+              /** হালকা <-> গাঢ় বদলায় (এরপর activity.recreate() ডাকতে হবে)। */
+              void toggle(Context c) {
+                  c.getSharedPreferences("boighor_ui", Context.MODE_PRIVATE)
+                          .edit().putBoolean("dark", !dark).apply();
+              }
+
+              static int dp(Context c, int v) {
+                  return Math.round(v * c.getResources().getDisplayMetrics().density);
+              }
+
+              GradientDrawable box(Context c, int fill, int stroke, int radiusDp) {
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(fill);
+                  g.setCornerRadius(dp(c, radiusDp));
+                  if (stroke != 0) {
+                      g.setStroke(dp(c, 1), stroke);
+                  }
+                  return g;
+              }
+
+              /** স্ট্যাটাস বার ও নেভিগেশন বারের রং থিমের সঙ্গে মেলায়। */
+              void applyWindow(Activity a) {
+                  a.getWindow().setStatusBarColor(bg);
+                  a.getWindow().setNavigationBarColor(bg);
+                  int flags = 0;
+                  if (!dark) {
+                      flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                  }
+                  a.getWindow().getDecorView().setSystemUiVisibility(flags);
+              }
+
+              /** সাধারণ লেখা। */
+              static TextView tv(Context c, String s, int sp, int color, boolean bold) {
+                  TextView t = new TextView(c);
+                  t.setText(s);
+                  t.setTextSize(sp);
+                  t.setTextColor(color);
+                  if (bold) {
+                      t.setTypeface(Typeface.DEFAULT_BOLD);
+                  }
+                  return t;
+              }
+
+              /** গোল-কোণা ছোট আইকন বোতাম। */
+              View iconButton(Context c, int kind, String desc, View.OnClickListener l) {
+                  FrameLayout f = new FrameLayout(c);
+                  f.setBackground(box(c, card, line, 12));
+                  f.addView(new IconView(c, kind, text),
+                          new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                                  FrameLayout.LayoutParams.MATCH_PARENT));
+                  f.setContentDescription(desc);
+                  f.setOnClickListener(l);
+                  return f;
+              }
+
+              /** ইংরেজি সংখ্যা -> বাংলা সংখ্যা। */
+              static String bn(long n) {
+                  String s = Long.toString(n);
+                  StringBuilder b = new StringBuilder();
+                  for (int i = 0; i < s.length(); i++) {
+                      char ch = s.charAt(i);
+                      if (ch >= '0' && ch <= '9') {
+                          b.append((char) ('\u09E6' + (ch - '0')));
+                      } else {
+                          b.append(ch);
+                      }
+                  }
+                  return b.toString();
+              }
+          }
+          BOIGHOR_EOF
+          cat > app/src/main/java/com/boighor/app/PdfView.java <<'BOIGHOR_EOF'
+          package com.boighor.app;
+
+          import android.content.Context;
+          import android.graphics.Bitmap;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.Matrix;
+          import android.graphics.Paint;
+          import android.graphics.RectF;
+          import android.graphics.pdf.PdfRenderer;
+          import android.os.ParcelFileDescriptor;
+          import android.util.LruCache;
+          import android.view.GestureDetector;
+          import android.view.MotionEvent;
+          import android.view.ScaleGestureDetector;
+          import android.view.View;
+          import android.widget.OverScroller;
 
           import java.io.File;
+          import java.util.ArrayList;
+          import java.util.HashMap;
+          import java.util.HashSet;
+          import java.util.Iterator;
+          import java.util.concurrent.ConcurrentHashMap;
           import java.util.concurrent.ExecutorService;
           import java.util.concurrent.Executors;
 
-          /** বই পড়ার পাতা: অ্যাপের ভেতরেই PDF দেখায়, কোনো বাইরের অ্যাপ লাগে না। */
-          public class ReaderActivity extends Activity {
+          /**
+           * PDF-এর সব পৃষ্ঠা লম্বালম্বি সাজিয়ে দেখায়।
+           *  - দুই আঙুলে জুম, এক আঙুলে স্ক্রল, দুবার ট্যাপে জুম।
+           *  - জুম করলে শুধু চোখের সামনের অংশ আবার বেশি মানে আঁকা হয়, তাই লেখা সব সময় পরিষ্কার থাকে।
+           *  - টুল বাছা থাকলে এক আঙুলে পেন্সিল/কলম/হাইলাইট/ইরেজার চলে।
+           */
+          final class PdfView extends View {
+              static final int HAND = 0, PENCIL = 1, PEN = 2, HILITE = 3, ERASER = 4;
+              private static final float MAX_SCALE = 6f;
 
-              private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
-              private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+              interface Host {
+                  void onReady(int pageCount);
 
-              private Palette pal;
-              private Store store;
-              private Store.Book book;
+                  void onFailed();
 
-              private PdfRenderer renderer;
-              private ParcelFileDescriptor fd;
-              private int pageCount;
-              private float ratio = 1.41f;       // পৃষ্ঠার উচ্চতা / প্রস্থ
+                  void onPage(int index);
+              }
 
-              // PdfRenderer একসাথে একটাই কাজ পারে, তাই সব কাজ এই একটা থ্রেডে
+              private static final class Tile {
+                  Bitmap bmp;
+                  float x0, y0, x1, y1;   // পৃষ্ঠার ভেতরের অংশ (জুম ১ ধরে)
+                  float zoom;             // কত জুমে আঁকা হয়েছিল
+              }
+
+              // PdfRenderer একসাথে একটাই কাজ পারে, তাই সব আঁকার কাজ এই একটা থ্রেডে
               private final ExecutorService exec = Executors.newSingleThreadExecutor();
               private volatile boolean closed = false;
-              private LruCache<Integer, Bitmap> cache;
+              private volatile PdfRenderer renderer;
+              private ParcelFileDescriptor fd;
 
-              private ListView list;
-              private BaseAdapter adapter;
-              private TextView pageInfo;
-              private int screenW;
-              private final float[] zooms = {1f, 1.5f, 2f, 3f};
-              private int zi = 0;
-              private int current = 0;
+              private Host host;
+              private Annotations ann;
+              private int pages = 0;
+              private float[] ratio = new float[0];   // প্রতি পৃষ্ঠার উচ্চতা / প্রস্থ
+              private float[] top = new float[0];     // প্রতি পৃষ্ঠার ওপরের দূরত্ব (জুম ১ ধরে)
+              private float docH = 0f;
+              private float vw = 0f;                  // পর্দার প্রস্থ = একটি পৃষ্ঠার প্রস্থ (জুম ১)
+              private float vh = 0f;
+              private float scale = 1f;
+              private float tx = 0f;
+              private float ty = 0f;
+              private int startPage = 0;
+              private boolean placed = false;
+              private int lastReported = -1;
+              private volatile int visFirst = 0;
+              private volatile int visLast = 0;
 
-              private int dp(int v) {
-                  return Palette.dp(this, v);
-              }
+              private LruCache<Integer, Bitmap> base;
+              private final HashSet<Integer> pending = new HashSet<Integer>();
+              private final HashSet<Integer> failedPages = new HashSet<Integer>();
+              private final HashMap<Integer, Tile> tiles = new HashMap<Integer, Tile>();
+              private final ConcurrentHashMap<Integer, Integer> tileReq = new ConcurrentHashMap<Integer, Integer>();
+              private int tileSeq = 0;
 
-              private int pageWidth() {
-                  return Math.round(screenW * zooms[zi]);
-              }
+              private final float density;
+              private final float gap;
+              private final int bgColor;
+              private final Paint bp = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Paint ph = new Paint();
+              private final Paint sp = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final RectF dst = new RectF();
+              private final RectF td = new RectF();
 
-              @Override
-              protected void onCreate(Bundle savedInstanceState) {
-                  super.onCreate(savedInstanceState);
-                  pal = Palette.load(this);
-                  pal.applyWindow(this);
-                  store = Store.get(this);
-                  book = store.book(getIntent().getStringExtra("id"));
-                  if (book == null) {
-                      finish();
-                      return;
-                  }
-                  try {
-                      fd = ParcelFileDescriptor.open(new File(book.file), ParcelFileDescriptor.MODE_READ_ONLY);
-                      renderer = new PdfRenderer(fd);
-                      pageCount = renderer.getPageCount();
-                      PdfRenderer.Page p0 = renderer.openPage(0);
-                      ratio = (float) p0.getHeight() / p0.getWidth();
-                      p0.close();
-                  } catch (Exception e) {
-                      Toast.makeText(this, "বইটি খোলা যায়নি", Toast.LENGTH_LONG).show();
-                      finish();
-                      return;
-                  }
+              // টুল
+              private int tool = HAND;
+              private int toolColor = 0;
+              private float toolWidth = 0f;
+              private boolean drawing = false;
+              private Annotations.Stroke live;
+              private int livePage = -1;
+              private float lastX = 0f;
+              private float lastY = 0f;
+              private boolean saveDirty = false;
+              private final ArrayList<Annotations.Stroke> erased = new ArrayList<Annotations.Stroke>();
 
-                  screenW = getResources().getDisplayMetrics().widthPixels;
-                  long bytes = Runtime.getRuntime().maxMemory() / 5;
-                  cache = new LruCache<Integer, Bitmap>((int) Math.min(Integer.MAX_VALUE, bytes)) {
+              private final OverScroller scroller;
+              private final GestureDetector gd;
+              private final ScaleGestureDetector sg;
+              private final Runnable tileJob = this::updateTiles;
+              private final Runnable saveJob = this::flush;
+
+              PdfView(Context c, int bgColor, int placeholderColor) {
+                  super(c);
+                  this.bgColor = bgColor;
+                  density = c.getResources().getDisplayMetrics().density;
+                  gap = 8f * density;
+                  bp.setFilterBitmap(true);
+                  ph.setColor(placeholderColor);
+                  sp.setStyle(Paint.Style.STROKE);
+                  sp.setStrokeJoin(Paint.Join.ROUND);
+                  scroller = new OverScroller(c);
+
+                  gd = new GestureDetector(c, new GestureDetector.SimpleOnGestureListener() {
                       @Override
-                      protected int sizeOf(Integer key, Bitmap value) {
-                          return value.getByteCount();
-                      }
-                  };
-                  current = Math.max(0, Math.min(book.last, pageCount - 1));
-
-                  setContentView(buildRoot());
-                  list.post(() -> list.setSelection(current));
-              }
-
-              private View buildRoot() {
-                  LinearLayout root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
-                  root.setBackgroundColor(pal.bg);
-                  root.setFitsSystemWindows(true);
-
-                  // ওপরের লাইন: ফিরে যান | নাম | পৃষ্ঠা | − | ＋
-                  LinearLayout bar = new LinearLayout(this);
-                  bar.setGravity(Gravity.CENTER_VERTICAL);
-                  bar.setPadding(dp(10), dp(8), dp(10), dp(8));
-                  bar.addView(pal.iconButton(this, IconView.BACK, "ফিরে যান", v -> finish()),
-                          new LinearLayout.LayoutParams(dp(40), dp(40)));
-
-                  TextView title = Palette.tv(this, book.title, 16, pal.text, true);
-                  title.setSingleLine(true);
-                  title.setEllipsize(TextUtils.TruncateAt.END);
-                  title.setPadding(dp(12), 0, dp(8), 0);
-                  bar.addView(title, new LinearLayout.LayoutParams(0, WRAP, 1f));
-
-                  pageInfo = Palette.tv(this, Palette.bn(current + 1) + " / " + Palette.bn(pageCount), 14, pal.muted, false);
-                  pageInfo.setPadding(dp(8), dp(8), dp(12), dp(8));
-                  pageInfo.setOnClickListener(v -> askPage());
-                  bar.addView(pageInfo, new LinearLayout.LayoutParams(WRAP, WRAP));
-
-                  LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(dp(40), dp(40));
-                  ml.rightMargin = dp(8);
-                  bar.addView(pal.iconButton(this, IconView.MINUS, "ছোট করুন", v -> zoomBy(-1)), ml);
-                  bar.addView(pal.iconButton(this, IconView.PLUS, "বড় করুন", v -> zoomBy(1)),
-                          new LinearLayout.LayoutParams(dp(40), dp(40)));
-                  root.addView(bar, new LinearLayout.LayoutParams(MATCH, WRAP));
-
-                  // পৃষ্ঠার তালিকা (জুম করলে চওড়া হয়ে ডানে-বাঁয়ে সরানো যায়)
-                  HorizontalScrollView hsv = new HorizontalScrollView(this);
-                  hsv.setHorizontalScrollBarEnabled(false);
-                  list = new ListView(this);
-                  list.setDivider(new ColorDrawable(pal.bg));
-                  list.setDividerHeight(dp(8));
-                  adapter = new BaseAdapter() {
-                      @Override
-                      public int getCount() {
-                          return pageCount;
+                      public boolean onDown(MotionEvent e) {
+                          scroller.forceFinished(true);
+                          return true;
                       }
 
                       @Override
-                      public Object getItem(int i) {
-                          return i;
+                      public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
+                          tx -= dx;
+                          ty -= dy;
+                          clamp();
+                          changed();
+                          return true;
                       }
 
                       @Override
-                      public long getItemId(int i) {
-                          return i;
+                      public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
+                          float minX = Math.min(0f, vw - vw * scale);
+                          float minY = Math.min(0f, vh - docH * scale);
+                          scroller.fling(Math.round(tx), Math.round(ty), Math.round(vx), Math.round(vy),
+                                  Math.round(minX), 0, Math.round(minY), 0);
+                          postInvalidateOnAnimation();
+                          return true;
                       }
 
                       @Override
-                      public View getView(int pos, View convert, ViewGroup parent) {
-                          ImageView iv = (ImageView) convert;
-                          if (iv == null) {
-                              iv = new ImageView(ReaderActivity.this);
-                              iv.setScaleType(ImageView.ScaleType.FIT_XY);
-                          }
-                          int w = pageWidth();
-                          int h = Math.round(w * ratio);
-                          iv.setTag(pos);
-                          Bitmap bmp = cache.get(pos);
-                          if (bmp != null) {
-                              h = Math.round(w * (float) bmp.getHeight() / bmp.getWidth());
-                              iv.setImageBitmap(bmp);
-                          } else {
-                              iv.setImageDrawable(null);
-                              iv.setBackgroundColor(pal.card);
-                              request(pos, iv);
-                          }
-                          iv.setLayoutParams(new AbsListView.LayoutParams(w, h));
-                          return iv;
-                      }
-                  };
-                  list.setAdapter(adapter);
-                  list.setOnScrollListener(new AbsListView.OnScrollListener() {
-                      @Override
-                      public void onScrollStateChanged(AbsListView view, int scrollState) {
-                      }
-
-                      @Override
-                      public void onScroll(AbsListView view, int first, int visible, int total) {
-                          int cur = first;
-                          View c0 = view.getChildAt(0);
-                          if (c0 != null && visible > 1 && c0.getBottom() < view.getHeight() / 3) {
-                              cur = first + 1;
-                          }
-                          if (cur >= pageCount) {
-                              cur = pageCount - 1;
-                          }
-                          current = cur;
-                          pageInfo.setText(Palette.bn(cur + 1) + " / " + Palette.bn(pageCount));
+                      public boolean onDoubleTap(MotionEvent e) {
+                          zoomTo(scale > 1.05f ? 1f : 2.5f, e.getX(), e.getY());
+                          return true;
                       }
                   });
-                  hsv.addView(list, new FrameLayout.LayoutParams(pageWidth(), MATCH));
-                  root.addView(hsv, new LinearLayout.LayoutParams(MATCH, 0, 1f));
-                  return root;
+
+                  sg = new ScaleGestureDetector(c, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                      @Override
+                      public boolean onScale(ScaleGestureDetector d) {
+                          zoomTo(scale * d.getScaleFactor(), d.getFocusX(), d.getFocusY());
+                          return true;
+                      }
+                  });
               }
 
-              // ------------------------------------------------------------ পৃষ্ঠা আঁকা
+              // ------------------------------------------------------------ খোলা ও বন্ধ করা
 
-              /** পেছনের থ্রেডে পৃষ্ঠাটি এঁকে ছবির ঘরে বসায়। */
-              private void request(final int pos, final ImageView iv) {
-                  final int w = Math.min(pageWidth(), 2400);
+              /** পেছনের থ্রেডে PDF খুলে সব পৃষ্ঠার মাপ জেনে নেয়। */
+              void load(final File f, int start, Annotations a, Host h) {
+                  host = h;
+                  ann = a;
+                  startPage = start;
                   exec.execute(() -> {
-                      if (closed) {
-                          return;
-                      }
-                      Object tag = iv.getTag();
-                      if (tag == null || ((Integer) tag).intValue() != pos) {
-                          return;   // স্ক্রল করে এগিয়ে গেছে, আর দরকার নেই
-                      }
                       try {
-                          Bitmap bmp = cache.get(pos);
-                          if (bmp == null || bmp.getWidth() != w) {
-                              PdfRenderer.Page page = renderer.openPage(pos);
-                              int h = Math.round(w * (float) page.getHeight() / page.getWidth());
-                              bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-                              bmp.eraseColor(Color.WHITE);
-                              page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
-                              page.close();
-                              cache.put(pos, bmp);
+                          ParcelFileDescriptor d = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
+                          PdfRenderer r = new PdfRenderer(d);
+                          int n = r.getPageCount();
+                          if (n <= 0) {
+                              throw new IllegalStateException("পৃষ্ঠা নেই");
                           }
-                          final Bitmap done = bmp;
-                          runOnUiThread(() -> show(iv, pos, done));
+                          float[] rt = new float[n];
+                          float prev = 1.414f;
+                          for (int i = 0; i < n; i++) {
+                              try {
+                                  PdfRenderer.Page pg = r.openPage(i);
+                                  prev = (float) pg.getHeight() / pg.getWidth();
+                                  pg.close();
+                              } catch (Exception e) {
+                                  // আগের পৃষ্ঠার মাপই ধরা হবে
+                              }
+                              rt[i] = prev;
+                          }
+                          final PdfRenderer fr = r;
+                          final ParcelFileDescriptor fdd = d;
+                          final float[] frt = rt;
+                          post(() -> {
+                              if (closed) {
+                                  try {
+                                      fr.close();
+                                      fdd.close();
+                                  } catch (Exception e) {
+                                      // ignore
+                                  }
+                                  return;
+                              }
+                              renderer = fr;
+                              fd = fdd;
+                              ratio = frt;
+                              pages = frt.length;
+                              layoutPages();
+                              placeStart();
+                              if (host != null) {
+                                  host.onReady(pages);
+                              }
+                              postInvalidateOnAnimation();
+                          });
                       } catch (Throwable e) {
-                          // এই পৃষ্ঠা আঁকা গেল না; ফাঁকা থাকবে
+                          post(() -> {
+                              if (host != null) {
+                                  host.onFailed();
+                              }
+                          });
                       }
                   });
               }
 
-              private void show(ImageView iv, int pos, Bitmap b) {
-                  Object tag = iv.getTag();
-                  if (tag == null || ((Integer) tag).intValue() != pos) {
-                      return;
-                  }
-                  iv.setImageBitmap(b);
-                  int h = Math.round(pageWidth() * (float) b.getHeight() / b.getWidth());
-                  ViewGroup.LayoutParams lp = iv.getLayoutParams();
-                  if (lp != null && lp.height != h) {
-                      lp.height = h;
-                      iv.setLayoutParams(lp);
-                  }
-              }
-
-              // ------------------------------------------------------------ জুম ও পৃষ্ঠায় যাওয়া
-
-              private void zoomBy(int d) {
-                  int n = Math.max(0, Math.min(zooms.length - 1, zi + d));
-                  if (n == zi) {
-                      return;
-                  }
-                  zi = n;
-                  final int keep = current;
-                  cache.evictAll();
-                  list.setLayoutParams(new FrameLayout.LayoutParams(pageWidth(), MATCH));
-                  adapter.notifyDataSetChanged();
-                  list.post(() -> list.setSelection(keep));
-              }
-
-              private void askPage() {
-                  final EditText et = new EditText(this);
-                  et.setInputType(InputType.TYPE_CLASS_NUMBER);
-                  et.setSingleLine(true);
-                  et.setHint("১ – " + Palette.bn(pageCount));
-                  et.setTextColor(pal.text);
-                  et.setHintTextColor(pal.muted);
-                  FrameLayout box = new FrameLayout(this);
-                  box.setPadding(dp(20), dp(8), dp(20), 0);
-                  box.addView(et, new FrameLayout.LayoutParams(MATCH, WRAP));
-                  new AlertDialog.Builder(this, pal.dialogTheme())
-                          .setTitle("কত নম্বর পৃষ্ঠায় যাবেন?")
-                          .setView(box)
-                          .setPositiveButton("যান", (d, w) -> {
-                              try {
-                                  int n = Integer.parseInt(et.getText().toString().trim());
-                                  n = Math.max(1, Math.min(pageCount, n));
-                                  list.setSelection(n - 1);
-                              } catch (Exception e) {
-                                  // সংখ্যা ঠিক নেই
-                              }
-                          })
-                          .setNegativeButton("থাক", null)
-                          .show();
-              }
-
-              // ------------------------------------------------------------ বন্ধ করা
-
-              @Override
-              protected void onPause() {
-                  super.onPause();
-                  if (book != null) {
-                      book.last = current;   // কোন পৃষ্ঠা পর্যন্ত পড়লেন মনে রাখে
-                      store.save();
-                  }
-              }
-
-              @Override
-              protected void onDestroy() {
-                  super.onDestroy();
+              void close() {
                   closed = true;
+                  removeCallbacks(tileJob);
+                  removeCallbacks(saveJob);
+                  flush();
                   final PdfRenderer r = renderer;
                   final ParcelFileDescriptor f = fd;
                   exec.execute(() -> {
@@ -1271,28 +1256,1777 @@ jobs:
                   });
                   exec.shutdown();
               }
+
+              /** জমে থাকা দাগ ফাইলে সেভ করে। */
+              void flush() {
+                  removeCallbacks(saveJob);
+                  if (saveDirty && ann != null) {
+                      ann.save();
+                      saveDirty = false;
+                  }
+              }
+
+              // ------------------------------------------------------------ মাপজোখ
+
+              @Override
+              protected void onSizeChanged(int w, int h, int ow, int oh) {
+                  super.onSizeChanged(w, h, ow, oh);
+                  int cur = currentPage();
+                  vw = w;
+                  vh = h;
+                  layoutPages();
+                  if (placed) {
+                      goTo(cur);
+                  } else {
+                      placeStart();
+                  }
+              }
+
+              private void layoutPages() {
+                  if (pages == 0 || vw <= 0f) {
+                      return;
+                  }
+                  top = new float[pages];
+                  float y = 0f;
+                  for (int i = 0; i < pages; i++) {
+                      top[i] = y;
+                      y += ratio[i] * vw + gap;
+                  }
+                  docH = y - gap;
+                  int bw = Math.round(vw);
+                  long pageBytes = (long) bw * Math.round(bw * ratio[0]) * 4L;
+                  long maxBytes = Math.max(Runtime.getRuntime().maxMemory() / 5, pageBytes * 5);
+                  base = new LruCache<Integer, Bitmap>((int) Math.min(Integer.MAX_VALUE, maxBytes)) {
+                      @Override
+                      protected int sizeOf(Integer key, Bitmap value) {
+                          return value.getByteCount();
+                      }
+                  };
+                  pending.clear();
+                  failedPages.clear();
+                  tiles.clear();
+                  tileReq.clear();
+              }
+
+              private void placeStart() {
+                  if (!placed && pages > 0 && vw > 0f) {
+                      placed = true;
+                      goTo(startPage);
+                  }
+              }
+
+              private int pageAt(float docY) {
+                  int lo = 0;
+                  int hi = pages - 1;
+                  while (lo < hi) {
+                      int mid = (lo + hi + 1) >>> 1;
+                      if (top[mid] <= docY) {
+                          lo = mid;
+                      } else {
+                          hi = mid - 1;
+                      }
+                  }
+                  return lo;
+              }
+
+              int currentPage() {
+                  if (pages == 0 || top.length != pages) {
+                      return 0;
+                  }
+                  return pageAt((vh * 0.35f - ty) / scale);
+              }
+
+              void goTo(int i) {
+                  if (pages == 0 || top.length != pages) {
+                      return;
+                  }
+                  i = Math.max(0, Math.min(pages - 1, i));
+                  ty = -top[i] * scale;
+                  clamp();
+                  changed();
+              }
+
+              private void clamp() {
+                  float minX = Math.min(0f, vw - vw * scale);
+                  float minY = Math.min(0f, vh - docH * scale);
+                  if (tx < minX) {
+                      tx = minX;
+                  }
+                  if (tx > 0f) {
+                      tx = 0f;
+                  }
+                  if (ty < minY) {
+                      ty = minY;
+                  }
+                  if (ty > 0f) {
+                      ty = 0f;
+                  }
+              }
+
+              private void zoomTo(float ns, float fx, float fy) {
+                  ns = Math.max(1f, Math.min(MAX_SCALE, ns));
+                  float k = ns / scale;
+                  tx = fx - (fx - tx) * k;
+                  ty = fy - (fy - ty) * k;
+                  scale = ns;
+                  clamp();
+                  changed();
+              }
+
+              /** কিছু বদলালে: আবার আঁকে, আর থামলে পরিষ্কার অংশ আঁকার কাজ শুরু করে। */
+              private void changed() {
+                  postInvalidateOnAnimation();
+                  removeCallbacks(tileJob);
+                  postDelayed(tileJob, 150);
+                  if (pages > 0 && top.length == pages) {
+                      final int cp = currentPage();
+                      if (cp != lastReported) {
+                          lastReported = cp;
+                          post(() -> {
+                              if (host != null) {
+                                  host.onPage(cp);
+                              }
+                          });
+                      }
+                  }
+              }
+
+              @Override
+              public void computeScroll() {
+                  if (scroller.computeScrollOffset()) {
+                      tx = scroller.getCurrX();
+                      ty = scroller.getCurrY();
+                      clamp();
+                      changed();
+                  }
+              }
+
+              // ------------------------------------------------------------ আঁকা
+
+              @Override
+              protected void onDraw(Canvas c) {
+                  c.drawColor(bgColor);
+                  if (pages == 0 || vw <= 0f || top.length != pages || base == null) {
+                      return;
+                  }
+                  int first = pageAt(-ty / scale);
+                  int last = first;
+                  for (int i = first; i < pages; i++) {
+                      float t = ty + top[i] * scale;
+                      if (t > vh) {
+                          break;
+                      }
+                      last = i;
+                      float b = t + ratio[i] * vw * scale;
+                      if (b < 0f) {
+                          continue;
+                      }
+                      drawPage(c, i, t, b);
+                  }
+                  visFirst = first;
+                  visLast = last;
+                  if (last + 1 < pages) {
+                      requestBase(last + 1);
+                  }
+                  if (first - 1 >= 0) {
+                      requestBase(first - 1);
+                  }
+              }
+
+              private void drawPage(Canvas c, int i, float t, float b) {
+                  float l = tx;
+                  float r = tx + vw * scale;
+                  dst.set(l, t, r, b);
+                  Bitmap bm = base.get(i);
+                  if (bm != null) {
+                      c.drawBitmap(bm, null, dst, bp);
+                  } else {
+                      c.drawRect(dst, ph);
+                      requestBase(i);
+                  }
+                  Tile tl = tiles.get(i);
+                  if (tl != null && tl.bmp != null) {
+                      td.set(tx + tl.x0 * scale, t + tl.y0 * scale, tx + tl.x1 * scale, t + tl.y1 * scale);
+                      c.drawBitmap(tl.bmp, null, td, bp);
+                  }
+                  if (ann != null) {
+                      drawStrokes(c, i, l, t);
+                  }
+              }
+
+              private void drawStrokes(Canvas c, int page, float l, float t) {
+                  float k = vw * scale;
+                  c.save();
+                  c.translate(l, t);
+                  c.scale(k, k);
+                  c.clipRect(0f, 0f, 1f, ratio[page]);
+                  for (Annotations.Stroke s : ann.strokes) {
+                      if (s.page != page) {
+                          continue;
+                      }
+                      boolean hl = s.kind == Annotations.HILITE;
+                      sp.setStrokeCap(hl ? Paint.Cap.SQUARE : Paint.Cap.ROUND);
+                      sp.setStrokeWidth(s.width);
+                      sp.setColor(hl ? ((s.color & 0x00FFFFFF) | 0x73000000) : s.color);
+                      c.drawPath(s.path(), sp);
+                  }
+                  c.restore();
+              }
+
+              /** পুরো পৃষ্ঠার সাধারণ মানের ছবি (পর্দার প্রস্থের সমান)। */
+              private void requestBase(final int i) {
+                  if (base == null || pending.contains(i) || failedPages.contains(i) || base.get(i) != null) {
+                      return;
+                  }
+                  pending.add(i);
+                  final int bw = Math.round(vw);
+                  final LruCache<Integer, Bitmap> cache = base;
+                  exec.execute(() -> {
+                      Bitmap bm = null;
+                      boolean bad = false;
+                      if (!closed && i >= visFirst - 2 && i <= visLast + 2) {
+                          try {
+                              PdfRenderer.Page pg = renderer.openPage(i);
+                              int bh = Math.max(1, Math.round(bw * (float) pg.getHeight() / pg.getWidth()));
+                              bm = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+                              bm.eraseColor(Color.WHITE);
+                              pg.render(bm, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                              pg.close();
+                          } catch (Throwable e) {
+                              bm = null;
+                              bad = true;
+                          }
+                      }
+                      final Bitmap fb = bm;
+                      final boolean fbad = bad;
+                      post(() -> {
+                          pending.remove(i);
+                          if (fbad) {
+                              failedPages.add(i);
+                          }
+                          if (fb != null && cache == base) {
+                              cache.put(i, fb);
+                              postInvalidateOnAnimation();
+                          }
+                      });
+                  });
+              }
+
+              // ------------------------------------------------------------ জুম করলে পরিষ্কার অংশ আঁকা
+
+              private void updateTiles() {
+                  if (pages == 0 || top.length != pages || closed) {
+                      return;
+                  }
+                  if (scale <= 1.03f) {
+                      if (!tiles.isEmpty()) {
+                          tiles.clear();
+                          tileReq.clear();
+                          postInvalidateOnAnimation();
+                      }
+                      return;
+                  }
+                  int first = pageAt(-ty / scale);
+                  int last = first;
+                  for (int i = first; i < pages; i++) {
+                      if (ty + top[i] * scale > vh) {
+                          break;
+                      }
+                      last = i;
+                  }
+                  Iterator<Integer> it = tiles.keySet().iterator();
+                  while (it.hasNext()) {
+                      int p = it.next();
+                      if (p < first || p > last) {
+                          it.remove();
+                      }
+                  }
+                  for (int i = first; i <= last; i++) {
+                      requestTile(i);
+                  }
+              }
+
+              private void requestTile(final int i) {
+                  float pt = ty + top[i] * scale;
+                  float ph2 = ratio[i] * vw;
+                  // এই মুহূর্তে চোখের সামনের অংশ (পৃষ্ঠার ভেতরের মাপে)
+                  float vx0 = Math.max(0f, -tx / scale);
+                  float vx1 = Math.min(vw, (vw - tx) / scale);
+                  float vy0 = Math.max(0f, -pt / scale);
+                  float vy1 = Math.min(ph2, (vh - pt) / scale);
+                  if (vx1 - vx0 < 2f || vy1 - vy0 < 2f) {
+                      return;
+                  }
+                  Tile cur = tiles.get(i);
+                  if (cur != null && Math.abs(cur.zoom - scale) < 0.02f * scale
+                          && cur.x0 <= vx0 + 0.5f && cur.x1 >= vx1 - 0.5f
+                          && cur.y0 <= vy0 + 0.5f && cur.y1 >= vy1 - 0.5f) {
+                      return;   // আগের আঁকা অংশই যথেষ্ট
+                  }
+                  float mx = vw * 0.15f / scale;
+                  float my = vh * 0.15f / scale;
+                  final float x0 = Math.max(0f, vx0 - mx);
+                  final float x1 = Math.min(vw, vx1 + mx);
+                  final float y0 = Math.max(0f, vy0 - my);
+                  final float y1 = Math.min(ph2, vy1 + my);
+                  final float z = scale;
+                  final int token = ++tileSeq;
+                  tileReq.put(i, token);
+                  final float width = vw;
+                  exec.execute(() -> {
+                      if (closed || i < visFirst - 1 || i > visLast + 1) {
+                          return;
+                      }
+                      Integer now = tileReq.get(i);
+                      if (now == null || now.intValue() != token) {
+                          return;   // নতুন অনুরোধ এসে গেছে
+                      }
+                      Bitmap bm = null;
+                      try {
+                          int bw = Math.max(1, Math.round((x1 - x0) * z));
+                          int bh = Math.max(1, Math.round((y1 - y0) * z));
+                          bm = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+                          bm.eraseColor(Color.WHITE);
+                          PdfRenderer.Page pg = renderer.openPage(i);
+                          float k = (width * z) / pg.getWidth();
+                          Matrix m = new Matrix();
+                          m.setScale(k, k);
+                          m.postTranslate(-x0 * z, -y0 * z);
+                          pg.render(bm, null, m, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                          pg.close();
+                      } catch (Throwable e) {
+                          bm = null;
+                      }
+                      final Bitmap fb = bm;
+                      post(() -> {
+                          Integer cur2 = tileReq.get(i);
+                          if (fb != null && cur2 != null && cur2.intValue() == token) {
+                              Tile t = new Tile();
+                              t.bmp = fb;
+                              t.x0 = x0;
+                              t.y0 = y0;
+                              t.x1 = x1;
+                              t.y1 = y1;
+                              t.zoom = z;
+                              tiles.put(i, t);
+                              postInvalidateOnAnimation();
+                          }
+                      });
+                  });
+              }
+
+              // ------------------------------------------------------------ টুল ও দাগ
+
+              void setTool(int t, int color, float width) {
+                  tool = t;
+                  toolColor = color;
+                  toolWidth = width;
+              }
+
+              boolean undo() {
+                  if (ann != null && ann.undo()) {
+                      markDirty();
+                      postInvalidateOnAnimation();
+                      return true;
+                  }
+                  return false;
+              }
+
+              void clearCurrentPage() {
+                  if (ann != null && pages > 0) {
+                      ann.clearPage(currentPage());
+                      markDirty();
+                      postInvalidateOnAnimation();
+                  }
+              }
+
+              private void markDirty() {
+                  saveDirty = true;
+                  removeCallbacks(saveJob);
+                  postDelayed(saveJob, 900);
+              }
+
+              /** পর্দার y বিন্দুর নিচে কোন পৃষ্ঠা (ফাঁকা জায়গায় হলে -১)। */
+              private int hit(float y) {
+                  if (pages == 0 || top.length != pages) {
+                      return -1;
+                  }
+                  float docY = (y - ty) / scale;
+                  int i = pageAt(docY);
+                  if (docY < top[i] || docY > top[i] + ratio[i] * vw) {
+                      return -1;
+                  }
+                  return i;
+              }
+
+              private float nx(float x) {
+                  return (x - tx) / (vw * scale);
+              }
+
+              private float ny(float y, int page) {
+                  return ((y - ty) / scale - top[page]) / vw;
+              }
+
+              private void eraseAt(float px, float py) {
+                  float r = (14f * density) / (vw * scale);
+                  if (ann.eraseAt(livePage, px, py, r, erased)) {
+                      postInvalidateOnAnimation();
+                  }
+              }
+
+              private boolean beginDraw(float x, float y) {
+                  if (ann == null) {
+                      return false;
+                  }
+                  int pg = hit(y);
+                  if (pg < 0) {
+                      return false;
+                  }
+                  float px = nx(x);
+                  float py = ny(y, pg);
+                  if (px < 0f || px > 1f) {
+                      return false;
+                  }
+                  livePage = pg;
+                  if (tool == ERASER) {
+                      erased.clear();
+                      eraseAt(px, py);
+                      return true;
+                  }
+                  live = new Annotations.Stroke();
+                  live.page = pg;
+                  live.kind = tool;
+                  live.color = toolColor;
+                  live.width = toolWidth;
+                  live.add(px, py);
+                  ann.strokes.add(live);
+                  lastX = x;
+                  lastY = y;
+                  postInvalidateOnAnimation();
+                  return true;
+              }
+
+              private void moveDraw(float x, float y) {
+                  if (livePage < 0) {
+                      return;
+                  }
+                  float px = Math.max(0f, Math.min(1f, nx(x)));
+                  float py = Math.max(0f, Math.min(ratio[livePage], ny(y, livePage)));
+                  if (tool == ERASER) {
+                      eraseAt(px, py);
+                      return;
+                  }
+                  if (live == null) {
+                      return;
+                  }
+                  float dx = x - lastX;
+                  float dy = y - lastY;
+                  if (dx * dx + dy * dy < 4f) {
+                      return;
+                  }
+                  lastX = x;
+                  lastY = y;
+                  live.add(px, py);
+                  postInvalidateOnAnimation();
+              }
+
+              private void endDraw() {
+                  if (tool == ERASER) {
+                      if (!erased.isEmpty()) {
+                          ann.recordErase(new ArrayList<Annotations.Stroke>(erased));
+                          markDirty();
+                      }
+                      erased.clear();
+                  } else if (live != null) {
+                      ann.recordAdd(live);
+                      markDirty();
+                  }
+                  live = null;
+                  livePage = -1;
+                  postInvalidateOnAnimation();
+              }
+
+              private void cancelDraw() {
+                  if (tool == ERASER) {
+                      ann.strokes.addAll(erased);
+                      erased.clear();
+                  } else if (live != null) {
+                      ann.strokes.remove(live);
+                  }
+                  live = null;
+                  livePage = -1;
+                  postInvalidateOnAnimation();
+              }
+
+              // ------------------------------------------------------------ স্পর্শ
+
+              @Override
+              public boolean onTouchEvent(MotionEvent e) {
+                  int a = e.getActionMasked();
+                  if (tool != HAND) {
+                      if (a == MotionEvent.ACTION_DOWN) {
+                          drawing = beginDraw(e.getX(), e.getY());
+                          if (drawing) {
+                              return true;
+                          }
+                      } else if (drawing) {
+                          if (a == MotionEvent.ACTION_MOVE && e.getPointerCount() == 1) {
+                              moveDraw(e.getX(), e.getY());
+                              return true;
+                          }
+                          if (a == MotionEvent.ACTION_UP) {
+                              endDraw();
+                              drawing = false;
+                              return true;
+                          }
+                          if (a == MotionEvent.ACTION_POINTER_DOWN || a == MotionEvent.ACTION_CANCEL) {
+                              cancelDraw();   // দ্বিতীয় আঙুল পড়লে জুম, দাগ বাতিল
+                              drawing = false;
+                          } else {
+                              return true;
+                          }
+                      }
+                  }
+                  sg.onTouchEvent(e);
+                  if (!sg.isInProgress()) {
+                      gd.onTouchEvent(e);
+                  }
+                  if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                      changed();
+                  }
+                  return true;
+              }
           }
           BOIGHOR_EOF
-          cat > app/src/main/res/values/colors.xml <<'BOIGHOR_EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <color name="ic_bg">#1F7A5C</color>
-              <color name="win_bg">#F6F6F4</color>
-          </resources>
+          cat > app/src/main/java/com/boighor/app/Permissions.java <<'BOIGHOR_EOF'
+          package com.boighor.app;
+
+          import android.app.Activity;
+          import android.content.pm.PackageManager;
+
+          import java.util.ArrayList;
+
+          /**
+           * অনুমতির তালিকা।
+           * নিয়ম: কোনো অনুমতি লাগলে অ্যাপ আগে সবগুলো বুঝিয়ে চাইবে, না দিলে এগোতে দেবে না।
+           * এখন কোনো অনুমতিই লাগে না (বই বাছাই হয় সিস্টেমের ফাইল-পিকারে, তাই তালিকা ফাঁকা)।
+           * ভবিষ্যতে দরকার হলে শুধু নিচের দুই তালিকায় যোগ করলেই হবে।
+           */
+          final class Permissions {
+              static final String[] REQUIRED = {};
+
+              /** প্রতিটি অনুমতি কেন লাগে, সহজ বাংলায় (REQUIRED-এর একই ক্রমে)। */
+              static final String[] REASON = {};
+
+              static ArrayList<String> missing(Activity a) {
+                  ArrayList<String> m = new ArrayList<String>();
+                  for (String p : REQUIRED) {
+                      if (a.checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) {
+                          m.add(p);
+                      }
+                  }
+                  return m;
+              }
+
+              static String reason(String perm) {
+                  for (int i = 0; i < REQUIRED.length; i++) {
+                      if (REQUIRED[i].equals(perm) && i < REASON.length) {
+                          return REASON[i];
+                      }
+                  }
+                  return perm;
+              }
+          }
           BOIGHOR_EOF
-          cat > app/src/main/res/values/styles.xml <<'BOIGHOR_EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
-                  <item name="android:windowBackground">@color/win_bg</item>
-              </style>
-          </resources>
+          cat > app/src/main/java/com/boighor/app/ReaderActivity.java <<'BOIGHOR_EOF'
+          package com.boighor.app;
+
+          import android.app.Activity;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Bundle;
+          import android.text.InputType;
+          import android.text.TextUtils;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          import java.io.File;
+
+          /**
+           * বই পড়ার পাতা। নিজের বানানো PdfView দিয়ে বই দেখায়:
+           * দুই আঙুলে জুম, লেখা পরিষ্কার, আর ওপরের ডানের বোতামে পেন্সিল/কলম/হাইলাইটারের মেনু।
+           */
+          public class ReaderActivity extends Activity implements PdfView.Host {
+
+              private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
+              private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+
+              private static final int[] PEN_COLORS = {0xFF1A1A1A, 0xFF1E5EFF, 0xFFE5322D, 0xFF1E9E5A, 0xFFF28C28};
+              private static final int[] HI_COLORS = {0xFFFFE14D, 0xFF6EE7A0, 0xFFFF8FB8, 0xFF8FC7FF, 0xFFFFB866};
+              private static final float[] PENCIL_W = {0.0018f, 0.0030f, 0.0045f};
+              private static final float[] PEN_W = {0.0028f, 0.0050f, 0.0080f};
+              private static final float[] HI_W = {0.012f, 0.018f, 0.026f};
+              private static final int PENCIL_COLOR = 0xFF3F3F46;
+
+              private Palette pal;
+              private Store store;
+              private Store.Book book;
+              private PdfView pdf;
+              private TextView pageInfo;
+              private TextView loading;
+              private FrameLayout overlay;
+              private FrameLayout toolBtn;
+              private IconView toolIcon;
+              private int pageCount = 0;
+
+              private int tool = PdfView.HAND;
+              private int sizeIdx = 1;
+              private int penIdx = 0;
+              private int hiIdx = 0;
+
+              private int dp(int v) {
+                  return Palette.dp(this, v);
+              }
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  pal = Palette.load(this);
+                  pal.applyWindow(this);
+                  store = Store.get(this);
+                  book = store.book(getIntent().getStringExtra("id"));
+                  if (book == null || book.trashed) {
+                      finish();
+                      return;
+                  }
+                  setContentView(buildRoot());
+                  Annotations ann = new Annotations(store.annFile(book.id));
+                  pdf.load(new File(book.file), book.last, ann, this);
+              }
+
+              private View buildRoot() {
+                  FrameLayout root = new FrameLayout(this);
+                  root.setBackgroundColor(pal.bg);
+                  root.setFitsSystemWindows(true);
+
+                  LinearLayout col = new LinearLayout(this);
+                  col.setOrientation(LinearLayout.VERTICAL);
+
+                  // ওপরের লাইন: ফিরে যান | নাম | পৃষ্ঠা | টুল বোতাম
+                  LinearLayout bar = new LinearLayout(this);
+                  bar.setGravity(Gravity.CENTER_VERTICAL);
+                  bar.setPadding(dp(10), dp(8), dp(10), dp(8));
+                  bar.addView(pal.iconButton(this, IconView.BACK, "ফিরে যান", v -> finish()),
+                          new LinearLayout.LayoutParams(dp(40), dp(40)));
+
+                  TextView title = Palette.tv(this, book.title, 16, pal.text, true);
+                  title.setSingleLine(true);
+                  title.setEllipsize(TextUtils.TruncateAt.END);
+                  title.setPadding(dp(12), 0, dp(8), 0);
+                  bar.addView(title, new LinearLayout.LayoutParams(0, WRAP, 1f));
+
+                  pageInfo = Palette.tv(this, "", 14, pal.muted, false);
+                  pageInfo.setPadding(dp(8), dp(8), dp(12), dp(8));
+                  pageInfo.setOnClickListener(v -> askPage());
+                  bar.addView(pageInfo, new LinearLayout.LayoutParams(WRAP, WRAP));
+
+                  toolIcon = new IconView(this, IconView.PENCIL, pal.text);
+                  toolBtn = new FrameLayout(this);
+                  toolBtn.setBackground(pal.box(this, pal.card, pal.line, 12));
+                  toolBtn.addView(toolIcon, new FrameLayout.LayoutParams(MATCH, MATCH));
+                  toolBtn.setContentDescription("দাগ ও লেখার টুল");
+                  toolBtn.setOnClickListener(v -> togglePanel());
+                  bar.addView(toolBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
+                  col.addView(bar, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+                  pdf = new PdfView(this, pal.bg, pal.card);
+                  col.addView(pdf, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+                  root.addView(col, new FrameLayout.LayoutParams(MATCH, MATCH));
+
+                  loading = Palette.tv(this, "খোলা হচ্ছে…", 16, pal.muted, false);
+                  root.addView(loading, new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER));
+
+                  overlay = new FrameLayout(this);
+                  overlay.setVisibility(View.GONE);
+                  overlay.setOnClickListener(v -> hidePanel());
+                  root.addView(overlay, new FrameLayout.LayoutParams(MATCH, MATCH));
+                  return root;
+              }
+
+              // ------------------------------------------------------------ PdfView-এর খবর
+
+              @Override
+              public void onReady(int count) {
+                  pageCount = count;
+                  loading.setVisibility(View.GONE);
+                  pageInfo.setText(Palette.bn(pdf.currentPage() + 1) + " / " + Palette.bn(pageCount));
+              }
+
+              @Override
+              public void onFailed() {
+                  loading.setText("বইটি খোলা যায়নি।\nফিরে গিয়ে আবার চেষ্টা করুন।");
+              }
+
+              @Override
+              public void onPage(int index) {
+                  pageInfo.setText(Palette.bn(index + 1) + " / " + Palette.bn(pageCount));
+              }
+
+              private void askPage() {
+                  if (pageCount == 0) {
+                      return;
+                  }
+                  Ui.input(this, pal, "কত নম্বর পৃষ্ঠায় যাবেন?", null, "১ – " + Palette.bn(pageCount),
+                          InputType.TYPE_CLASS_NUMBER, "যান", s -> {
+                              try {
+                                  int n = Integer.parseInt(s.trim());
+                                  pdf.goTo(Math.max(1, Math.min(pageCount, n)) - 1);
+                              } catch (Exception e) {
+                                  Ui.toast(this, pal, "সংখ্যা ঠিক নেই");
+                              }
+                          });
+              }
+
+              // ------------------------------------------------------------ টুল মেনু
+
+              private void applyTool() {
+                  int color = 0;
+                  float width = 0f;
+                  if (tool == PdfView.PENCIL) {
+                      color = PENCIL_COLOR;
+                      width = PENCIL_W[sizeIdx];
+                  } else if (tool == PdfView.PEN) {
+                      color = PEN_COLORS[penIdx];
+                      width = PEN_W[sizeIdx];
+                  } else if (tool == PdfView.HILITE) {
+                      color = HI_COLORS[hiIdx];
+                      width = HI_W[sizeIdx];
+                  }
+                  pdf.setTool(tool, color, width);
+                  boolean on = tool != PdfView.HAND;
+                  toolBtn.setBackground(pal.box(this, on ? pal.accent : pal.card, on ? pal.accent : pal.line, 12));
+                  toolIcon.setColor(on ? pal.onAccent : pal.text);
+              }
+
+              private void togglePanel() {
+                  if (overlay.getVisibility() == View.VISIBLE) {
+                      hidePanel();
+                  } else {
+                      showPanel();
+                  }
+              }
+
+              private void hidePanel() {
+                  overlay.setVisibility(View.GONE);
+                  overlay.removeAllViews();
+              }
+
+              private void showPanel() {
+                  overlay.removeAllViews();
+                  LinearLayout panel = new LinearLayout(this);
+                  panel.setOrientation(LinearLayout.VERTICAL);
+                  panel.setBackground(pal.box(this, pal.card, pal.line, 18));
+                  panel.setPadding(dp(8), dp(8), dp(8), dp(8));
+                  panel.setClickable(true);
+
+                  panel.addView(toolRow("হাত — স্ক্রল ও জুম", PdfView.HAND));
+                  panel.addView(toolRow("পেন্সিল", PdfView.PENCIL));
+                  panel.addView(toolRow("রঙিন কলম", PdfView.PEN));
+                  panel.addView(toolRow("হাইলাইটার", PdfView.HILITE));
+                  panel.addView(toolRow("ইরেজার", PdfView.ERASER));
+
+                  if (tool == PdfView.PEN || tool == PdfView.HILITE) {
+                      panel.addView(divider());
+                      panel.addView(colorRow());
+                  }
+                  if (tool == PdfView.PENCIL || tool == PdfView.PEN || tool == PdfView.HILITE) {
+                      panel.addView(divider());
+                      panel.addView(sizeRow());
+                  }
+                  panel.addView(divider());
+                  panel.addView(actionRow("পূর্বাবস্থা", () -> {
+                      if (!pdf.undo()) {
+                          Ui.toast(this, pal, "ফেরানোর মতো কিছু নেই");
+                      }
+                  }));
+                  panel.addView(actionRow("এই পৃষ্ঠার সব দাগ মুছুন", () -> {
+                      hidePanel();
+                      Ui.confirm(this, pal, "এই পৃষ্ঠার দাগ মুছবেন?",
+                              "এই পৃষ্ঠায় আঁকা সব লেখা ও দাগ মুছে যাবে। পরে “পূর্বাবস্থা” দিয়ে ফেরানো যাবে।",
+                              "মুছুন", "থাক", true, () -> pdf.clearCurrentPage());
+                  }));
+
+                  FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(250), WRAP, Gravity.TOP | Gravity.END);
+                  lp.topMargin = dp(62);
+                  lp.rightMargin = dp(10);
+                  overlay.addView(panel, lp);
+                  overlay.setVisibility(View.VISIBLE);
+              }
+
+              private View divider() {
+                  View v = new View(this);
+                  v.setBackgroundColor(pal.line);
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, 1);
+                  lp.topMargin = dp(6);
+                  lp.bottomMargin = dp(6);
+                  v.setLayoutParams(lp);
+                  return v;
+              }
+
+              private View toolRow(String label, final int t) {
+                  boolean active = tool == t;
+                  TextView r = Palette.tv(this, label, 15, active ? pal.onAccent : pal.text, active);
+                  r.setPadding(dp(14), dp(12), dp(14), dp(12));
+                  if (active) {
+                      r.setBackground(pal.box(this, pal.accent, 0, 12));
+                  }
+                  r.setOnClickListener(v -> {
+                      tool = t;
+                      applyTool();
+                      if (t == PdfView.HAND) {
+                          hidePanel();
+                      } else {
+                          showPanel();
+                      }
+                  });
+                  return r;
+              }
+
+              private View actionRow(String label, final Runnable r) {
+                  TextView t = Palette.tv(this, label, 15, pal.text, false);
+                  t.setPadding(dp(14), dp(12), dp(14), dp(12));
+                  t.setOnClickListener(v -> r.run());
+                  return t;
+              }
+
+              private View colorRow() {
+                  final boolean pen = tool == PdfView.PEN;
+                  int[] colors = pen ? PEN_COLORS : HI_COLORS;
+                  int chosen = pen ? penIdx : hiIdx;
+                  LinearLayout row = new LinearLayout(this);
+                  row.setGravity(Gravity.CENTER);
+                  row.setPadding(0, dp(6), 0, dp(6));
+                  for (int i = 0; i < colors.length; i++) {
+                      final int idx = i;
+                      View dot = new View(this);
+                      GradientDrawable g = new GradientDrawable();
+                      g.setShape(GradientDrawable.OVAL);
+                      g.setColor(colors[i]);
+                      g.setStroke(dp(i == chosen ? 3 : 1), i == chosen ? pal.text : pal.line);
+                      dot.setBackground(g);
+                      dot.setOnClickListener(v -> {
+                          if (pen) {
+                              penIdx = idx;
+                          } else {
+                              hiIdx = idx;
+                          }
+                          applyTool();
+                          showPanel();
+                      });
+                      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(30));
+                      lp.leftMargin = dp(5);
+                      lp.rightMargin = dp(5);
+                      row.addView(dot, lp);
+                  }
+                  return row;
+              }
+
+              private View sizeRow() {
+                  int[] sizes = {10, 16, 22};
+                  LinearLayout row = new LinearLayout(this);
+                  row.setGravity(Gravity.CENTER);
+                  row.setPadding(0, dp(4), 0, dp(4));
+                  for (int i = 0; i < sizes.length; i++) {
+                      final int idx = i;
+                      FrameLayout cell = new FrameLayout(this);
+                      cell.setBackground(pal.box(this, i == sizeIdx ? pal.line : pal.card, 0, 12));
+                      View dot = new View(this);
+                      GradientDrawable g = new GradientDrawable();
+                      g.setShape(GradientDrawable.OVAL);
+                      g.setColor(pal.text);
+                      dot.setBackground(g);
+                      cell.addView(dot, new FrameLayout.LayoutParams(dp(sizes[i]), dp(sizes[i]), Gravity.CENTER));
+                      cell.setOnClickListener(v -> {
+                          sizeIdx = idx;
+                          applyTool();
+                          showPanel();
+                      });
+                      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(48), dp(40));
+                      lp.leftMargin = dp(4);
+                      lp.rightMargin = dp(4);
+                      row.addView(cell, lp);
+                  }
+                  return row;
+              }
+
+              // ------------------------------------------------------------ বন্ধ করা
+
+              @Override
+              public void onBackPressed() {
+                  if (overlay != null && overlay.getVisibility() == View.VISIBLE) {
+                      hidePanel();
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  if (pdf != null && book != null) {
+                      pdf.flush();
+                      if (pageCount > 0) {
+                          book.last = pdf.currentPage();   // কোন পৃষ্ঠা পর্যন্ত পড়লেন মনে রাখে
+                          store.save();
+                      }
+                  }
+              }
+
+              @Override
+              protected void onDestroy() {
+                  super.onDestroy();
+                  if (pdf != null) {
+                      pdf.close();
+                  }
+              }
+          }
           BOIGHOR_EOF
-          cat > app/src/main/res/values-night/colors.xml <<'BOIGHOR_EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <color name="win_bg">#101113</color>
-          </resources>
+          cat > app/src/main/java/com/boighor/app/SettingsActivity.java <<'BOIGHOR_EOF'
+          package com.boighor.app;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+
+          import java.util.ArrayList;
+
+          /** সেটিংস: এখন শুধু "ট্র্যাশ" (দেখা, ফিরিয়ে আনা, চিরতরে মোছা)। নতুন অপশন পরে এখানেই যোগ হবে। */
+          public class SettingsActivity extends Activity {
+
+              private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
+              private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+
+              private Palette pal;
+              private Store store;
+              private TextView title;
+              private TextView emptyAll;      // "সব মুছুন" বোতাম
+              private LinearLayout body;
+              private boolean inTrash = false;
+
+              private int dp(int v) {
+                  return Palette.dp(this, v);
+              }
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  pal = Palette.load(this);
+                  pal.applyWindow(this);
+                  store = Store.get(this);
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(pal.bg);
+                  root.setFitsSystemWindows(true);
+
+                  LinearLayout bar = new LinearLayout(this);
+                  bar.setGravity(Gravity.CENTER_VERTICAL);
+                  bar.setPadding(dp(12), dp(12), dp(16), dp(8));
+                  bar.addView(pal.iconButton(this, IconView.BACK, "ফিরে যান", v -> goBack()),
+                          new LinearLayout.LayoutParams(dp(40), dp(40)));
+                  title = Palette.tv(this, "সেটিংস", 22, pal.text, true);
+                  title.setPadding(dp(14), 0, dp(8), 0);
+                  bar.addView(title, new LinearLayout.LayoutParams(0, WRAP, 1f));
+                  emptyAll = Ui.button(this, pal, "সব মুছুন", 0);
+                  emptyAll.setVisibility(View.GONE);
+                  emptyAll.setOnClickListener(v -> Ui.confirm(this, pal, "ট্র্যাশ খালি করবেন?",
+                          "ট্র্যাশের সব বই চিরতরে মুছে যাবে। এটি আর ফেরানো যাবে না।",
+                          "সব মুছুন", "থাক", true, () -> {
+                              store.emptyTrash();
+                              showTrash();
+                              Ui.toast(this, pal, "ট্র্যাশ খালি হয়েছে");
+                          }));
+                  bar.addView(emptyAll, new LinearLayout.LayoutParams(WRAP, WRAP));
+                  root.addView(bar, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+                  ScrollView sv = new ScrollView(this);
+                  body = new LinearLayout(this);
+                  body.setOrientation(LinearLayout.VERTICAL);
+                  body.setPadding(dp(16), dp(8), dp(16), dp(24));
+                  sv.addView(body, new FrameLayout.LayoutParams(MATCH, WRAP));
+                  root.addView(sv, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+                  setContentView(root);
+
+                  showMenu();
+              }
+
+              private void goBack() {
+                  if (inTrash) {
+                      showMenu();
+                  } else {
+                      finish();
+                  }
+              }
+
+              @Override
+              public void onBackPressed() {
+                  goBack();
+              }
+
+              // ------------------------------------------------------------ সেটিংসের তালিকা
+
+              private void showMenu() {
+                  inTrash = false;
+                  title.setText("সেটিংস");
+                  emptyAll.setVisibility(View.GONE);
+                  body.removeAllViews();
+                  body.addView(themeRow());
+                  int n = store.trashList().size();
+                  body.addView(menuRow("ট্র্যাশ", n == 0 ? "খালি" : Palette.bn(n) + " টি বই", v -> showTrash()));
+              }
+
+              /** গাঢ় থিমের সুইচ (নিজের বানানো)। চাপলে সঙ্গে সঙ্গে থিম বদলে যায়। */
+              private View themeRow() {
+                  LinearLayout row = new LinearLayout(this);
+                  row.setGravity(Gravity.CENTER_VERTICAL);
+                  row.setPadding(dp(16), dp(18), dp(16), dp(18));
+                  row.setBackground(pal.box(this, pal.card, pal.line, 14));
+                  row.addView(Palette.tv(this, "গাঢ় থিম", 16, pal.text, true), new LinearLayout.LayoutParams(0, WRAP, 1f));
+
+                  FrameLayout track = new FrameLayout(this);
+                  track.setBackground(pal.box(this, pal.dark ? pal.text : pal.line, 0, 15));
+                  View knob = new View(this);
+                  knob.setBackground(pal.box(this, pal.dark ? pal.bg : pal.card, 0, 12));
+                  FrameLayout.LayoutParams kl = new FrameLayout.LayoutParams(dp(24), dp(24),
+                          pal.dark ? Gravity.END | Gravity.CENTER_VERTICAL : Gravity.START | Gravity.CENTER_VERTICAL);
+                  kl.leftMargin = dp(3);
+                  kl.rightMargin = dp(3);
+                  track.addView(knob, kl);
+                  row.addView(track, new LinearLayout.LayoutParams(dp(52), dp(30)));
+
+                  row.setOnClickListener(v -> {
+                      pal.toggle(this);
+                      recreate();
+                  });
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
+                  lp.bottomMargin = dp(10);
+                  row.setLayoutParams(lp);
+                  return row;
+              }
+
+              private View menuRow(String label, String info, View.OnClickListener l) {
+                  LinearLayout row = new LinearLayout(this);
+                  row.setGravity(Gravity.CENTER_VERTICAL);
+                  row.setPadding(dp(16), dp(18), dp(16), dp(18));
+                  row.setBackground(pal.box(this, pal.card, pal.line, 14));
+                  row.addView(Palette.tv(this, label, 16, pal.text, true), new LinearLayout.LayoutParams(0, WRAP, 1f));
+                  row.addView(Palette.tv(this, info + "  ›", 14, pal.muted, false));
+                  row.setOnClickListener(l);
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
+                  lp.bottomMargin = dp(10);
+                  row.setLayoutParams(lp);
+                  return row;
+              }
+
+              // ------------------------------------------------------------ ট্র্যাশ
+
+              private void showTrash() {
+                  inTrash = true;
+                  title.setText("ট্র্যাশ");
+                  body.removeAllViews();
+                  ArrayList<Store.Book> list = store.trashList();
+                  emptyAll.setVisibility(list.isEmpty() ? View.GONE : View.VISIBLE);
+                  if (list.isEmpty()) {
+                      TextView e = Palette.tv(this, "ট্র্যাশ খালি।", 16, pal.muted, false);
+                      e.setGravity(Gravity.CENTER);
+                      e.setPadding(dp(24), dp(56), dp(24), dp(24));
+                      body.addView(e, new LinearLayout.LayoutParams(MATCH, WRAP));
+                      return;
+                  }
+                  long mb = Math.round(store.trashBytes() / 1048576.0);
+                  TextView sum = Palette.tv(this, "ট্র্যাশে জমা আছে " + Palette.bn(mb) + " MB", 13, pal.muted, false);
+                  sum.setPadding(dp(4), 0, 0, dp(10));
+                  body.addView(sum);
+                  for (final Store.Book b : list) {
+                      body.addView(trashRow(b));
+                  }
+              }
+
+              private View trashRow(final Store.Book b) {
+                  LinearLayout card = new LinearLayout(this);
+                  card.setOrientation(LinearLayout.VERTICAL);
+                  card.setPadding(dp(16), dp(16), dp(16), dp(12));
+                  card.setBackground(pal.box(this, pal.card, pal.line, 14));
+                  card.addView(Palette.tv(this, b.title, 16, pal.text, true));
+                  if (!b.catName.isEmpty()) {
+                      TextView c = Palette.tv(this, "বিভাগ: " + b.catName, 13, pal.muted, false);
+                      c.setPadding(0, dp(4), 0, 0);
+                      card.addView(c);
+                  }
+                  TextView restore = Ui.button(this, pal, "ফিরিয়ে আনুন", 0);
+                  restore.setOnClickListener(v -> {
+                      store.restore(b);
+                      showTrash();
+                      Ui.toast(this, pal, "ফিরিয়ে আনা হয়েছে");
+                  });
+                  TextView gone = Ui.button(this, pal, "চিরতরে মুছুন", 2);
+                  gone.setOnClickListener(v -> Ui.confirm(this, pal, "চিরতরে মুছবেন?",
+                          "“" + b.title + "” অ্যাপ থেকে সম্পূর্ণ মুছে যাবে, দাগগুলোও যাবে। এটি আর ফেরানো যাবে না।",
+                          "চিরতরে মুছুন", "থাক", true, () -> {
+                              store.deleteForever(b);
+                              showTrash();
+                              Ui.toast(this, pal, "মুছে ফেলা হয়েছে");
+                          }));
+                  LinearLayout btns = new LinearLayout(this);
+                  btns.setGravity(Gravity.END);
+                  btns.setPadding(0, dp(12), 0, 0);
+                  btns.addView(restore, new LinearLayout.LayoutParams(WRAP, WRAP));
+                  LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(WRAP, WRAP);
+                  gl.leftMargin = dp(10);
+                  btns.addView(gone, gl);
+                  card.addView(btns, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
+                  lp.bottomMargin = dp(10);
+                  card.setLayoutParams(lp);
+                  return card;
+              }
+          }
+          BOIGHOR_EOF
+          cat > app/src/main/java/com/boighor/app/Store.java <<'BOIGHOR_EOF'
+          package com.boighor.app;
+
+          import android.content.Context;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.io.File;
+          import java.util.ArrayList;
+          import java.util.Collections;
+
+          /**
+           * বিভাগ, বই আর ট্র্যাশের তালিকা মনে রাখে।
+           * বইয়ের আসল ফাইল থাকে অ্যাপের নিজস্ব "boighor" ফোল্ডারে,
+           * আর হাতে আঁকা দাগ থাকে "boighor_ann" ফোল্ডারে (আসল PDF কখনো বদলায় না)।
+           */
+          final class Store {
+              static final class Cat {
+                  String id;
+                  String name;
+              }
+
+              static final class Book {
+                  String id;
+                  String title;
+                  String file;
+                  String cat = "";        // বিভাগের id
+                  int last;               // শেষ কোন পৃষ্ঠা পর্যন্ত পড়া (০ থেকে শুরু)
+                  boolean trashed;        // ট্র্যাশে আছে কিনা
+                  long trashedAt;         // কখন ট্র্যাশে গেছে
+                  String catName = "";    // ট্র্যাশে যাওয়ার সময়ের বিভাগের নাম
+              }
+
+              private static Store inst;
+
+              static synchronized Store get(Context c) {
+                  if (inst == null) {
+                      inst = new Store(c);
+                  }
+                  return inst;
+              }
+
+              final ArrayList<Cat> cats = new ArrayList<Cat>();
+              final ArrayList<Book> books = new ArrayList<Book>();
+              private final Context ctx;
+
+              private Store(Context c) {
+                  ctx = c.getApplicationContext();
+                  load();
+              }
+
+              // ------------------------------------------------------------ ফোল্ডার ও ফাইল
+
+              File dir() {
+                  File d = new File(ctx.getFilesDir(), "boighor");
+                  if (!d.exists()) {
+                      d.mkdirs();
+                  }
+                  return d;
+              }
+
+              File annFile(String bookId) {
+                  File d = new File(ctx.getFilesDir(), "boighor_ann");
+                  if (!d.exists()) {
+                      d.mkdirs();
+                  }
+                  return new File(d, bookId + ".ann");
+              }
+
+              static String newId() {
+                  return Long.toString(System.currentTimeMillis(), 36)
+                          + Integer.toString((int) (Math.random() * 1000), 36);
+              }
+
+              // ------------------------------------------------------------ বিভাগ
+
+              Cat addCat(String name) {
+                  Cat c = new Cat();
+                  c.id = newId();
+                  c.name = name;
+                  cats.add(c);
+                  save();
+                  return c;
+              }
+
+              Cat cat(String id) {
+                  for (Cat c : cats) {
+                      if (c.id.equals(id)) {
+                          return c;
+                      }
+                  }
+                  return null;
+              }
+
+              /** বিভাগ মুছলে তার সব বই ট্র্যাশে যায়। */
+              void removeCat(Cat c) {
+                  long now = System.currentTimeMillis();
+                  for (Book b : books) {
+                      if (!b.trashed && b.cat.equals(c.id)) {
+                          b.trashed = true;
+                          b.trashedAt = now;
+                          b.catName = c.name;
+                      }
+                  }
+                  cats.remove(c);
+                  save();
+              }
+
+              // ------------------------------------------------------------ বই
+
+              /** নতুন বই তৈরি করে (এখনো তালিকায় যোগ হয়নি)। */
+              Book newBook(String title, String cat) {
+                  Book b = new Book();
+                  b.id = newId();
+                  b.title = title;
+                  b.cat = cat == null ? "" : cat;
+                  b.file = new File(dir(), b.id + ".pdf").getAbsolutePath();
+                  return b;
+              }
+
+              Book book(String id) {
+                  for (Book b : books) {
+                      if (b.id.equals(id)) {
+                          return b;
+                      }
+                  }
+                  return null;
+              }
+
+              /** একটি বিভাগের (ট্র্যাশে নেই এমন) বইগুলো। */
+              ArrayList<Book> inCat(String catId) {
+                  ArrayList<Book> r = new ArrayList<Book>();
+                  for (Book b : books) {
+                      if (!b.trashed && b.cat.equals(catId)) {
+                          r.add(b);
+                      }
+                  }
+                  return r;
+              }
+
+              // ------------------------------------------------------------ ট্র্যাশ
+
+              void trash(Book b) {
+                  Cat c = cat(b.cat);
+                  b.trashed = true;
+                  b.trashedAt = System.currentTimeMillis();
+                  b.catName = c != null ? c.name : "";
+                  save();
+              }
+
+              /** ট্র্যাশ থেকে ফেরায়। বিভাগটি আর না থাকলে একই নামে আবার বানায়। */
+              void restore(Book b) {
+                  if (cat(b.cat) == null) {
+                      Cat c = new Cat();
+                      c.id = (b.cat == null || b.cat.isEmpty()) ? newId() : b.cat;
+                      c.name = b.catName.isEmpty() ? "অন্যান্য" : b.catName;
+                      cats.add(c);
+                      b.cat = c.id;
+                  }
+                  b.trashed = false;
+                  save();
+              }
+
+              /** চিরতরে মুছে ফেলে: PDF ফাইল ও দাগের ফাইল দুটোই যায়। */
+              void deleteForever(Book b) {
+                  new File(b.file).delete();
+                  annFile(b.id).delete();
+                  books.remove(b);
+                  save();
+              }
+
+              void emptyTrash() {
+                  ArrayList<Book> t = trashList();
+                  for (Book b : t) {
+                      new File(b.file).delete();
+                      annFile(b.id).delete();
+                      books.remove(b);
+                  }
+                  save();
+              }
+
+              ArrayList<Book> trashList() {
+                  ArrayList<Book> r = new ArrayList<Book>();
+                  for (Book b : books) {
+                      if (b.trashed) {
+                          r.add(b);
+                      }
+                  }
+                  Collections.sort(r, (x, y) -> Long.compare(y.trashedAt, x.trashedAt));
+                  return r;
+              }
+
+              long trashBytes() {
+                  long n = 0;
+                  for (Book b : books) {
+                      if (b.trashed) {
+                          n += new File(b.file).length();
+                      }
+                  }
+                  return n;
+              }
+
+              /** তালিকায় নেই এমন অর্ধেক কপি হওয়া ফাইল মুছে ফেলে। */
+              void cleanup() {
+                  File[] files = dir().listFiles();
+                  if (files == null) {
+                      return;
+                  }
+                  for (File f : files) {
+                      boolean used = false;
+                      for (Book b : books) {
+                          if (b.file.equals(f.getAbsolutePath())) {
+                              used = true;
+                          }
+                      }
+                      if (!used) {
+                          f.delete();
+                      }
+                  }
+              }
+
+              // ------------------------------------------------------------ সংরক্ষণ
+
+              private void load() {
+                  cats.clear();
+                  books.clear();
+                  try {
+                      String raw = ctx.getSharedPreferences("boighor_data", Context.MODE_PRIVATE).getString("json", "{}");
+                      JSONObject root = new JSONObject(raw);
+                      JSONArray ca = root.optJSONArray("cats");
+                      if (ca != null) {
+                          for (int i = 0; i < ca.length(); i++) {
+                              JSONObject o = ca.getJSONObject(i);
+                              Cat c = new Cat();
+                              c.id = o.getString("id");
+                              c.name = o.getString("name");
+                              cats.add(c);
+                          }
+                      }
+                      JSONArray ba = root.optJSONArray("books");
+                      if (ba != null) {
+                          for (int i = 0; i < ba.length(); i++) {
+                              JSONObject o = ba.getJSONObject(i);
+                              Book b = new Book();
+                              b.id = o.getString("id");
+                              b.title = o.getString("t");
+                              b.file = o.getString("f");
+                              b.cat = o.optString("c", "");
+                              b.last = o.optInt("l", 0);
+                              b.trashed = o.optBoolean("tr", false);
+                              b.trashedAt = o.optLong("ta", 0);
+                              b.catName = o.optString("cn", "");
+                              books.add(b);
+                          }
+                      }
+                  } catch (Exception e) {
+                      // সেভ করা তথ্য নষ্ট হলে ফাঁকা থেকে শুরু
+                  }
+                  migrate();
+              }
+
+              /** আগের ভার্সনের "বিভাগ ছাড়া" বইগুলোকে "অন্যান্য" বিভাগে রাখে, যাতে হারিয়ে না যায়। */
+              private void migrate() {
+                  Cat other = null;
+                  boolean changed = false;
+                  for (Book b : books) {
+                      if (b.trashed) {
+                          continue;
+                      }
+                      if (b.cat == null || b.cat.isEmpty() || cat(b.cat) == null) {
+                          if (other == null) {
+                              for (Cat c : cats) {
+                                  if (c.name.equals("অন্যান্য")) {
+                                      other = c;
+                                  }
+                              }
+                              if (other == null) {
+                                  other = new Cat();
+                                  other.id = newId();
+                                  other.name = "অন্যান্য";
+                                  cats.add(other);
+                              }
+                          }
+                          b.cat = other.id;
+                          changed = true;
+                      }
+                  }
+                  if (changed) {
+                      save();
+                  }
+              }
+
+              synchronized void save() {
+                  try {
+                      JSONArray ca = new JSONArray();
+                      for (Cat c : cats) {
+                          JSONObject o = new JSONObject();
+                          o.put("id", c.id);
+                          o.put("name", c.name);
+                          ca.put(o);
+                      }
+                      JSONArray ba = new JSONArray();
+                      for (Book b : books) {
+                          JSONObject o = new JSONObject();
+                          o.put("id", b.id);
+                          o.put("t", b.title);
+                          o.put("f", b.file);
+                          o.put("c", b.cat);
+                          o.put("l", b.last);
+                          o.put("tr", b.trashed);
+                          o.put("ta", b.trashedAt);
+                          o.put("cn", b.catName);
+                          ba.put(o);
+                      }
+                      JSONObject root = new JSONObject();
+                      root.put("cats", ca);
+                      root.put("books", ba);
+                      ctx.getSharedPreferences("boighor_data", Context.MODE_PRIVATE)
+                              .edit().putString("json", root.toString()).apply();
+                  } catch (Exception e) {
+                      // ignore
+                  }
+              }
+          }
+          BOIGHOR_EOF
+          cat > app/src/main/java/com/boighor/app/Ui.java <<'BOIGHOR_EOF'
+          package com.boighor.app;
+
+          import android.app.Activity;
+          import android.app.Dialog;
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.Paint;
+          import android.graphics.RectF;
+          import android.graphics.drawable.ColorDrawable;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.Window;
+          import android.view.WindowManager;
+          import android.widget.EditText;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+
+          import java.util.function.Consumer;
+
+          /**
+           * ফোনের ডিফল্ট Toast / AlertDialog / ProgressDialog-এর বদলে নিজের বানানো সুন্দর সংস্করণ।
+           * সব রং Palette থেকে আসে, তাই হালকা ও গাঢ় দুই থিমেই মানায়।
+           */
+          final class Ui {
+              private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
+              private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+
+              private Ui() {
+              }
+
+              private static int dp(Context c, int v) {
+                  return Palette.dp(c, v);
+              }
+
+              // ------------------------------------------------------------ নিচে ভেসে ওঠা ছোট বার্তা
+
+              static void toast(Activity a, Palette p, String msg) {
+                  final FrameLayout host = a.findViewById(android.R.id.content);
+                  if (host == null) {
+                      return;
+                  }
+                  final TextView t = Palette.tv(a, msg, 14, p.bg, false);
+                  t.setGravity(Gravity.CENTER);
+                  t.setPadding(dp(a, 18), dp(a, 12), dp(a, 18), dp(a, 12));
+                  t.setBackground(p.box(a, p.text, 0, 22));
+                  t.setElevation(dp(a, 6));
+                  FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(WRAP, WRAP,
+                          Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+                  lp.bottomMargin = dp(a, 48);
+                  lp.leftMargin = dp(a, 24);
+                  lp.rightMargin = dp(a, 24);
+                  host.addView(t, lp);
+                  t.postDelayed(() -> host.removeView(t), 2800);
+              }
+
+              // ------------------------------------------------------------ বাক্সের কাঠামো
+
+              private static Dialog make(Activity a, View content, boolean cancelable) {
+                  Dialog d = new Dialog(a);
+                  d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+                  d.setContentView(content);
+                  d.setCancelable(cancelable);
+                  d.setCanceledOnTouchOutside(cancelable);
+                  Window w = d.getWindow();
+                  if (w != null) {
+                      w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                      int width = Math.min(dp(a, 360), (int) (a.getResources().getDisplayMetrics().widthPixels * 0.9f));
+                      w.setLayout(width, WindowManager.LayoutParams.WRAP_CONTENT);
+                      w.setDimAmount(0.65f);
+                  }
+                  return d;
+              }
+
+              private static LinearLayout card(Activity a, Palette p) {
+                  LinearLayout c = new LinearLayout(a);
+                  c.setOrientation(LinearLayout.VERTICAL);
+                  c.setPadding(dp(a, 22), dp(a, 22), dp(a, 22), dp(a, 16));
+                  c.setBackground(p.box(a, p.card, p.line, 22));
+                  return c;
+              }
+
+              private static TextView heading(Activity a, Palette p, String s) {
+                  return Palette.tv(a, s, 18, p.text, true);
+              }
+
+              private static TextView note(Activity a, Palette p, String s) {
+                  TextView m = Palette.tv(a, s, 15, p.muted, false);
+                  m.setPadding(0, dp(a, 10), 0, dp(a, 20));
+                  return m;
+              }
+
+              /** style: 0 = সাধারণ, 1 = মূল বোতাম, 2 = গাঢ় (সতর্কতার কাজ, যেমন মোছা) */
+              static TextView button(Context c, Palette p, String label, int style) {
+                  TextView b = Palette.tv(c, label, 15, p.text, true);
+                  b.setGravity(Gravity.CENTER);
+                  b.setPadding(dp(c, 18), dp(c, 11), dp(c, 18), dp(c, 11));
+                  if (style == 1) {
+                      b.setTextColor(p.onAccent);
+                      b.setBackground(p.box(c, p.accent, 0, 20));
+                  } else if (style == 2) {
+                      b.setTextColor(p.bg);
+                      b.setBackground(p.box(c, p.text, 0, 20));
+                  } else {
+                      b.setBackground(p.box(c, p.card, p.line, 20));
+                  }
+                  return b;
+              }
+
+              private static LinearLayout buttons(Activity a, TextView... bs) {
+                  LinearLayout r = new LinearLayout(a);
+                  r.setGravity(Gravity.END);
+                  for (TextView b : bs) {
+                      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WRAP, WRAP);
+                      lp.leftMargin = dp(a, 10);
+                      r.addView(b, lp);
+                  }
+                  return r;
+              }
+
+              // ------------------------------------------------------------ নিশ্চিতকরণ
+
+              static void confirm(Activity a, Palette p, String title, String msg, String yes, String no,
+                                  boolean strong, final Runnable onYes) {
+                  LinearLayout c = card(a, p);
+                  c.addView(heading(a, p, title));
+                  c.addView(note(a, p, msg));
+                  final Dialog d = make(a, c, true);
+                  TextView n = button(a, p, no, 0);
+                  n.setOnClickListener(v -> d.dismiss());
+                  TextView y = button(a, p, yes, strong ? 2 : 1);
+                  y.setOnClickListener(v -> {
+                      d.dismiss();
+                      onYes.run();
+                  });
+                  c.addView(buttons(a, n, y));
+                  d.show();
+              }
+
+              // ------------------------------------------------------------ লেখা নেওয়ার বাক্স
+
+              static void input(Activity a, Palette p, String title, String msg, String hint, int inputType,
+                                String yes, final Consumer<String> onOk) {
+                  LinearLayout c = card(a, p);
+                  c.addView(heading(a, p, title));
+                  if (msg != null) {
+                      TextView m = Palette.tv(a, msg, 15, p.muted, false);
+                      m.setPadding(0, dp(a, 8), 0, 0);
+                      c.addView(m);
+                  }
+                  final EditText et = new EditText(a);
+                  et.setInputType(inputType);
+                  et.setHint(hint);
+                  et.setTextSize(16);
+                  et.setTextColor(p.text);
+                  et.setHintTextColor(p.muted);
+                  et.setBackground(p.box(a, p.bg, p.line, 12));
+                  et.setPadding(dp(a, 14), dp(a, 12), dp(a, 14), dp(a, 12));
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
+                  lp.topMargin = dp(a, 14);
+                  lp.bottomMargin = dp(a, 18);
+                  c.addView(et, lp);
+                  final Dialog d = make(a, c, true);
+                  TextView n = button(a, p, "থাক", 0);
+                  n.setOnClickListener(v -> d.dismiss());
+                  TextView y = button(a, p, yes, 1);
+                  y.setOnClickListener(v -> {
+                      String s = et.getText().toString().trim();
+                      if (!s.isEmpty()) {
+                          d.dismiss();
+                          onOk.accept(s);
+                      }
+                  });
+                  c.addView(buttons(a, n, y));
+                  Window w = d.getWindow();
+                  if (w != null) {
+                      w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+                              | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+                  }
+                  d.show();
+                  et.requestFocus();
+              }
+
+              // ------------------------------------------------------------ তালিকা থেকে বাছাই
+
+              static void choose(Activity a, Palette p, String title, String[] items, final Consumer<Integer> pick) {
+                  LinearLayout c = card(a, p);
+                  if (title != null) {
+                      TextView h = heading(a, p, title);
+                      h.setPadding(0, 0, 0, dp(a, 8));
+                      c.addView(h);
+                  }
+                  final Dialog d = make(a, c, true);
+                  LinearLayout list = new LinearLayout(a);
+                  list.setOrientation(LinearLayout.VERTICAL);
+                  for (int i = 0; i < items.length; i++) {
+                      final int idx = i;
+                      TextView t = Palette.tv(a, items[i], 16, p.text, false);
+                      t.setPadding(dp(a, 6), dp(a, 15), dp(a, 6), dp(a, 15));
+                      t.setOnClickListener(v -> {
+                          d.dismiss();
+                          pick.accept(idx);
+                      });
+                      list.addView(t, new LinearLayout.LayoutParams(MATCH, WRAP));
+                      if (i < items.length - 1) {
+                          View line = new View(a);
+                          line.setBackgroundColor(p.line);
+                          list.addView(line, new LinearLayout.LayoutParams(MATCH, 1));
+                      }
+                  }
+                  ScrollView sv = new ScrollView(a);
+                  sv.addView(list, new FrameLayout.LayoutParams(MATCH, WRAP));
+                  c.addView(sv, new LinearLayout.LayoutParams(MATCH, WRAP));
+                  d.show();
+              }
+
+              // ------------------------------------------------------------ অগ্রগতির বাক্স
+
+              static final class BarView extends View {
+                  private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  private final RectF rf = new RectF();
+                  private float value = 0f;
+
+                  BarView(Context c, int trackColor, int fillColor) {
+                      super(c);
+                      track.setColor(trackColor);
+                      fill.setColor(fillColor);
+                  }
+
+                  void setValue(float f) {
+                      value = Math.max(0f, Math.min(1f, f));
+                      invalidate();
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      float w = getWidth();
+                      float h = getHeight();
+                      float r = h / 2f;
+                      rf.set(0, 0, w, h);
+                      c.drawRoundRect(rf, r, r, track);
+                      if (value > 0f) {
+                          rf.set(0, 0, Math.max(h, w * value), h);
+                          c.drawRoundRect(rf, r, r, fill);
+                      }
+                  }
+              }
+
+              static final class Prog {
+                  private final Dialog dialog;
+                  private final TextView msg;
+                  private final TextView pct;
+                  private final BarView bar;
+
+                  Prog(Dialog d, TextView m, TextView pc, BarView b) {
+                      dialog = d;
+                      msg = m;
+                      pct = pc;
+                      bar = b;
+                  }
+
+                  /** শুধু UI থ্রেড থেকে ডাকতে হবে। */
+                  void set(String m, int percent) {
+                      msg.setText(m);
+                      pct.setText(Palette.bn(percent) + "%");
+                      bar.setValue(percent / 100f);
+                  }
+
+                  void dismiss() {
+                      try {
+                          dialog.dismiss();
+                      } catch (Exception e) {
+                          // ignore
+                      }
+                  }
+              }
+
+              static Prog progress(Activity a, Palette p, String title) {
+                  LinearLayout c = card(a, p);
+                  c.addView(heading(a, p, title));
+                  TextView m = Palette.tv(a, "প্রস্তুত হচ্ছে…", 14, p.muted, false);
+                  m.setPadding(0, dp(a, 10), 0, dp(a, 16));
+                  c.addView(m);
+                  BarView bar = new BarView(a, p.line, p.dark ? p.text : p.accent);
+                  c.addView(bar, new LinearLayout.LayoutParams(MATCH, dp(a, 8)));
+                  TextView pc = Palette.tv(a, "০%", 14, p.text, true);
+                  pc.setGravity(Gravity.END);
+                  pc.setPadding(0, dp(a, 10), 0, dp(a, 6));
+                  c.addView(pc, new LinearLayout.LayoutParams(MATCH, WRAP));
+                  Dialog d = make(a, c, false);
+                  d.show();
+                  return new Prog(d, m, pc, bar);
+              }
+          }
           BOIGHOR_EOF
           cat > app/src/main/res/drawable/ic_fg.xml <<'BOIGHOR_EOF'
           <?xml version="1.0" encoding="utf-8"?>
@@ -1315,6 +3049,53 @@ jobs:
               <background android:drawable="@color/ic_bg" />
               <foreground android:drawable="@drawable/ic_fg" />
           </adaptive-icon>
+          BOIGHOR_EOF
+          cat > app/src/main/res/values-night/colors.xml <<'BOIGHOR_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="win_bg">#101113</color>
+          </resources>
+          BOIGHOR_EOF
+          cat > app/src/main/res/values/colors.xml <<'BOIGHOR_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_bg">#1F7A5C</color>
+              <color name="win_bg">#F6F6F4</color>
+          </resources>
+          BOIGHOR_EOF
+          cat > app/src/main/res/values/styles.xml <<'BOIGHOR_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
+                  <item name="android:windowBackground">@color/win_bg</item>
+              </style>
+          </resources>
+          BOIGHOR_EOF
+          cat > build.gradle <<'BOIGHOR_EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          BOIGHOR_EOF
+          cat > gradle.properties <<'BOIGHOR_EOF'
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          BOIGHOR_EOF
+          cat > settings.gradle <<'BOIGHOR_EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "Boighor"
+          include ':app'
           BOIGHOR_EOF
           base64 -d > app/boighor.p12 <<'BOIGHOR_EOF'
           MIIKBgIBAzCCCbAGCSqGSIb3DQEHAaCCCaEEggmdMIIJmTCCBbAGCSqGSIb3DQEHAaCCBaEEggWd
