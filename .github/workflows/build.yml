@@ -1,21 +1,109 @@
-# ============================================================================
-# আমার বইঘর — v4 আপডেট ধাপ
-#
-# কীভাবে বসাবেন: আপনার workflow ফাইলে "Create project files" ধাপটির ঠিক নিচে
-# (অর্থাৎ সেই ধাপের পরে, আর গ্র্যাডল দিয়ে APK বানানোর ধাপের আগে) নিচের পুরো
-# "- name: Apply v4 updates" অংশটি বসান। লাইনের শুরুর ফাঁকা জায়গা (ইন্ডেন্টেশন)
-# অবশ্যই "- name:" ঠিক ৬টি স্পেস থেকে শুরু হবে, যেমন বাকি ধাপগুলোর আছে।
-#
-# এই ধাপ আগের ধাপে লেখা ফাইলগুলোর ওপর নতুন কোড লিখে দেয়, তাই আগের ধাপটি
-# একটুও না ছুঁয়েই আপডেট হয়ে যাবে। AndroidManifest, Permissions.java, সই-চাবি,
-# রিসোর্স ফাইল — এগুলো আগের মতোই থাকে।
-# ============================================================================
-      - name: Apply v4 updates
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create project files
         run: |
           set -e
+          mkdir -p app
+          mkdir -p app/src/main
           mkdir -p app/src/main/java/com/boighor/app
-          # নতুন সংস্করণ নম্বর, যাতে পুরোনো অ্যাপের ওপরেই আপডেট হিসেবে বসে (বই ও দাগ মুছবে না)
-          sed -i "s/versionCode 3/versionCode 4/; s/versionName '3.0'/versionName '4.0'/" app/build.gradle
+          mkdir -p app/src/main/res/drawable
+          mkdir -p app/src/main/res/mipmap-anydpi-v26
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/values-night
+          cat > app/build.gradle <<'BOIGHOR_EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.boighor.app'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId 'com.boighor.app'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 4
+                  versionName '4.0'
+              }
+
+              // স্থায়ী সই-চাবি: এতে পরের আপডেটগুলো পুরোনো অ্যাপের ওপরেই ইনস্টল হবে, বই মুছবে না
+              signingConfigs {
+                  boighor {
+                      storeFile file('boighor.p12')
+                      storeType 'pkcs12'
+                      storePassword 'boighor123'
+                      keyAlias 'boighor'
+                      keyPassword 'boighor123'
+                  }
+              }
+              buildTypes {
+                  debug {
+                      signingConfig signingConfigs.boighor
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+              options.encoding = 'UTF-8'
+          }
+          BOIGHOR_EOF
+          cat > app/src/main/AndroidManifest.xml <<'BOIGHOR_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <!-- কোনো বিশেষ অনুমতি লাগে না: বই বাছাই হয় সিস্টেমের নিজস্ব ফাইল-পিকারে -->
+              <application
+                  android:allowBackup="false"
+                  android:largeHeap="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:label="আমার বইঘর"
+                  android:theme="@style/AppTheme">
+
+                  <!-- হোম পেজ: বিভাগ ও বইয়ের তালিকা -->
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="portrait"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <!-- বই পড়ার পাতা -->
+                  <activity
+                      android:name=".ReaderActivity"
+                      android:exported="false"
+                      android:screenOrientation="portrait"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+
+                  <!-- সেটিংস ও ট্র্যাশ -->
+                  <activity
+                      android:name=".SettingsActivity"
+                      android:exported="false"
+                      android:screenOrientation="portrait"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+              </application>
+          </manifest>
+          BOIGHOR_EOF
           cat > app/src/main/java/com/boighor/app/Annotations.java <<'BOIGHOR_EOF'
           package com.boighor.app;
 
@@ -657,9 +745,10 @@
           /**
            * হোম পেজ: অ্যাপের নাম (দুবার ট্যাপে সেটিংস), ＋ বোতাম,
            * বিভাগের সারি আর বাছাই করা বিভাগের বইয়ের তালিকা।
-           * (থিম বদলানোর অপশন এখন শুধু সেটিংসে আছে।)
+           * থিম (হালকা/গাঢ়) বদলানোর বোতাম এখানে নেই — শুধু সেটিংসে আছে।
            *
-           * সূচি:  ১) শুরু ও অনুমতি   ২) পর্দা সাজানো   ৩) ＋ মেনু ও বইয়ের মেনু   ৪) বই বাছাই ও কপি
+           * সূচি:  ১) শুরু ও অনুমতি   ২) পর্দা সাজানো   ৩) ＋ মেনু ও বইয়ের মেনু
+           *        ৪) বই বাছাই ও কপি (এখানেই পৃষ্ঠার মাপ মেপে রাখা হয়, তাই বই সঙ্গে সঙ্গে খোলে)
            */
           public class MainActivity extends Activity {
 
@@ -667,9 +756,6 @@
               private static final int REQ_PERM = 2;
               private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
               private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
-
-              // বই যোগ করার সময় কাজের ভাগ: প্রথম অংশ কপি, বাকিটা পৃষ্ঠার মাপ মাপা
-              private static final int COPY_PART = 60;   // শতকরা কত অংশ কপির জন্য
 
               /** বই কপি চলার সময় true (তখন অর্ধেক ফাইল মোছা চলবে না)। */
               private static volatile boolean busy = false;
@@ -706,7 +792,7 @@
               @Override
               protected void onResume() {
                   super.onResume();
-                  // সেটিংসে থিম বদলালে ফিরে এসে নতুন থিমে হোম পেজ সাজায়
+                  // সেটিংসে থিম বদলানো হয়ে থাকলে এই পাতা নতুন থিমে আবার সাজাতে হবে
                   if (Palette.load(this).dark != pal.dark) {
                       recreate();
                       return;
@@ -914,13 +1000,13 @@
               }
 
               // =====================================================================
-              // ৩) ＋ মেনু ও বইয়ের মেনু (সব বাক্স Ui.java-র রঙিন বাক্স)
+              // ৩) ＋ মেনু ও বইয়ের মেনু (সব বাক্স Ui.java থেকে আসে)
               // =====================================================================
 
               private void showAddMenu() {
                   Store.Cat cur = store.cat(sel);
                   String addLabel = cur == null ? "বই যোগ করুন" : "বই যোগ করুন (" + cur.name + ")";
-                  Ui.choose(this, pal, IconView.PLUS, "যোগ করুন",
+                  Ui.choose(this, pal, IconView.PLUS, "কী যোগ করবেন?",
                           new String[]{"নতুন বিভাগ", addLabel},
                           new int[]{IconView.FOLDER, IconView.BOOK},
                           which -> {
@@ -961,7 +1047,7 @@
                                           "ট্র্যাশে পাঠান", "থাক", true, () -> {
                                               store.trash(b);
                                               renderBooks();
-                                              Ui.toast(this, pal, "ট্র্যাশে পাঠানো হয়েছে");
+                                              Ui.toast(this, pal, "ট্র্যাশে পাঠানো হয়েছে", Ui.INFO);
                                           });
                               }
                           });
@@ -975,7 +1061,7 @@
                       }
                   }
                   if (others.isEmpty()) {
-                      Ui.toast(this, pal, "আর কোনো বিভাগ নেই", Ui.INFO);
+                      Ui.toast(this, pal, "আর কোনো বিভাগ নেই", Ui.WARN);
                       return;
                   }
                   String[] names = new String[others.size()];
@@ -1034,8 +1120,9 @@
               }
 
               /**
-               * বইগুলো একে একে অ্যাপের নিজস্ব ফোল্ডারে কপি করে, তারপর প্রতিটি বইয়ের পৃষ্ঠার মাপ মেপে রাখে।
-               * মাপ এখনই মেপে রাখা হয় বলে পরে বই খোলার সময় আর অপেক্ষা করতে হয় না (PageSizes দেখুন)।
+               * বইগুলো একে একে অ্যাপের নিজস্ব ফোল্ডারে কপি করে,
+               * তারপর প্রতিটি বইয়ের পৃষ্ঠার মাপ একবারই মেপে ফাইলে রাখে।
+               * এই একবারের কাজটুকুর কারণেই পরে প্রতিবার বই ক্লিক করামাত্র খুলে যায়।
                */
               private void startImport(final ArrayList<Uri> uris, final String cat) {
                   final Ui.Prog pd = Ui.progress(this, pal, "বই যোগ হচ্ছে");
@@ -1048,17 +1135,14 @@
                           Uri u = uris.get(i);
                           String name = clean(queryName(u));
                           final String head = "(" + Palette.bn(i + 1) + "/" + Palette.bn(uris.size()) + ") " + name;
-                          final Store.Book b = store.newBook(name, cat);
-                          runOnUiThread(() -> pd.set(head, 0));
+                          final String scanHead = head + " — পৃষ্ঠা গোছানো হচ্ছে";
+                          Store.Book b = store.newBook(name, cat);
                           File out = new File(b.file);
+                          runOnUiThread(() -> pd.set(head, 0));
                           if (copy(u, out, pd, head)) {
-                              // দ্বিতীয় ধাপ: পৃষ্ঠার মাপ মেপে ফাইলে রাখা (এটাই বই খোলা ধীর করত)
-                              final String prep = head + "\nপৃষ্ঠা প্রস্তুত হচ্ছে…";
-                              runOnUiThread(() -> pd.set(prep, COPY_PART));
-                              PageSizes.build(out, store.sizeFile(b.id), pct -> {
-                                  final int shown = COPY_PART + pct * (100 - COPY_PART) / 100;
-                                  runOnUiThread(() -> pd.set(prep, shown));
-                              });
+                              runOnUiThread(() -> pd.set(scanHead, 0));
+                              PageSizes.build(out, store.sizeFile(b.id),
+                                      pct -> runOnUiThread(() -> pd.set(scanHead, pct)));
                               added.add(b);
                           } else {
                               failed++;
@@ -1084,7 +1168,6 @@
                   }).start();
               }
 
-              /** একটি বই কপি করে; কপির অংশ প্রগ্রেসের প্রথম COPY_PART শতাংশ। */
               private boolean copy(Uri u, File out, final Ui.Prog pd, final String head) {
                   long total = querySize(u);
                   try (InputStream in = getContentResolver().openInputStream(u);
@@ -1100,7 +1183,7 @@
                           os.write(buf, 0, r);
                           done += r;
                           if (total > 0) {
-                              final int pct = (int) (done * COPY_PART / total);
+                              final int pct = (int) (done * 100 / total);
                               if (pct != lastPct) {
                                   lastPct = pct;
                                   runOnUiThread(() -> pd.set(head, pct));
@@ -2699,11 +2782,54 @@
               }
           }
           BOIGHOR_EOF
+          cat > app/src/main/java/com/boighor/app/Permissions.java <<'BOIGHOR_EOF'
+          package com.boighor.app;
+
+          import android.app.Activity;
+          import android.content.pm.PackageManager;
+
+          import java.util.ArrayList;
+
+          /**
+           * অনুমতির তালিকা।
+           * নিয়ম: কোনো অনুমতি লাগলে অ্যাপ আগে সবগুলো বুঝিয়ে চাইবে, না দিলে এগোতে দেবে না।
+           * এখন কোনো অনুমতিই লাগে না (বই বাছাই হয় সিস্টেমের ফাইল-পিকারে, তাই তালিকা ফাঁকা)।
+           * ভবিষ্যতে দরকার হলে শুধু নিচের দুই তালিকায় যোগ করলেই হবে।
+           */
+          final class Permissions {
+              static final String[] REQUIRED = {};
+
+              /** প্রতিটি অনুমতি কেন লাগে, সহজ বাংলায় (REQUIRED-এর একই ক্রমে)। */
+              static final String[] REASON = {};
+
+              static ArrayList<String> missing(Activity a) {
+                  ArrayList<String> m = new ArrayList<String>();
+                  for (String p : REQUIRED) {
+                      if (a.checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) {
+                          m.add(p);
+                      }
+                  }
+                  return m;
+              }
+
+              static String reason(String perm) {
+                  for (int i = 0; i < REQUIRED.length; i++) {
+                      if (REQUIRED[i].equals(perm) && i < REASON.length) {
+                          return REASON[i];
+                      }
+                  }
+                  return perm;
+              }
+          }
+          BOIGHOR_EOF
           cat > app/src/main/java/com/boighor/app/ReaderActivity.java <<'BOIGHOR_EOF'
           package com.boighor.app;
 
           import android.app.Activity;
+          import android.content.Context;
           import android.content.res.ColorStateList;
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
           import android.graphics.drawable.GradientDrawable;
           import android.os.Bundle;
           import android.text.InputType;
@@ -2719,13 +2845,17 @@
           import java.io.File;
 
           /**
-           * বই পড়ার পাতা।
-           * ওপরের ডানের বোতাম চাপলে স্মার্টবোর্ডের মতো টুলবার খোলে:
-           *   কলম, হাইলাইটার, ইরেজার, বক্স সিলেক্ট, আকার (লাইন/তীর/বক্স/বৃত্ত/ত্রিভুজ/তারা),
-           *   পূর্বাবস্থা / পুনরায় / মোছা, সবার জন্য একটাই রঙের পাতা আর একটাই মাপের স্লাইডার।
+           * বই পড়ার পাতা। বই দেখায় PdfView; এই ফাইলে আছে ওপরের বার আর স্মার্টবোর্ডের মতো টুল-বাক্স।
            *
-           * সূচি:  ১) বদলানোর মতো সংখ্যা   ২) পর্দা সাজানো   ৩) PdfView-এর খবর
-           *        ৪) টুল চালু করা   ৫) টুলবারের প্যানেল   ৬) বন্ধ করা
+           * ওপরের ডান কোণার বোতাম চাপলে টুল-বাক্স খোলে। তাতে আছে:
+           *   টুল      : হাত (স্ক্রল/জুম), কলম, হাইলাইটার, ইরেজার, বক্স সিলেক্ট
+           *   আকৃতি    : লাইন, তীর, আয়তক্ষেত্র, বৃত্ত, ত্রিভুজ, তারা
+           *   রং       : সব টুলের জন্য একটাই কমন রঙের তালিকা (COLORS)
+           *   সাইজ     : সব টুলের জন্য একটাই কমন স্লাইডার
+           *   কাজ      : পূর্বাবস্থা, পুনরায়, বাছা দাগ মোছা
+           *
+           * সূচি:  ১) বদলানোর মতো সংখ্যা   ২) শুরু   ৩) ওপরের বার   ৪) টুল ঠিক করা
+           *        ৫) টুল-বাক্স   ৬) বন্ধ করা
            */
           public class ReaderActivity extends Activity implements PdfView.Host {
 
@@ -2733,40 +2863,30 @@
               private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
 
               // =====================================================================
-              // ১) বদলানোর মতো সংখ্যা — নিজের পছন্দমতো বদলান
+              // ১) বদলানোর মতো সংখ্যা
               // =====================================================================
 
-              /** সবার জন্য একটাই রঙের পাতা। */
+              /** কমন রঙের তালিকা (কলম, হাইলাইটার ও আকৃতি সবার জন্য)। চাইলে রং বদলান বা যোগ করুন (সর্বোচ্চ ৮টা ভালো মানায়)। */
               private static final int[] COLORS = {
                       0xFF1A1A1A,   // কালো
                       0xFF1E5EFF,   // নীল
                       0xFFE5322D,   // লাল
                       0xFF1E9E5A,   // সবুজ
                       0xFFF28C28,   // কমলা
-                      0xFFFFE14D,   // হলুদ
-                      0xFFFF8FB8,   // গোলাপি
+                      0xFFFFD60A,   // হলুদ
+                      0xFFE84393,   // গোলাপি
                       0xFF8E44AD    // বেগুনি
               };
-              private static final int START_COLOR = 0xFF1A1A1A;   // শুরুতে কোন রং
-              private static final int START_SIZE = 35;            // শুরুতে স্লাইডার কত (০ থেকে ১০০)
-              private static final int SLIDER_COLOR = 0xFF3B6FFF;  // স্লাইডারের রং
+              private static final int DEFAULT_COLOR = 1;   // শুরুতে কোন রং বাছা থাকবে (COLORS-এর ক্রম, ০ থেকে)
+              private static final int DEFAULT_SIZE = 35;   // স্লাইডারের শুরুর মান (০ থেকে ১০০)
 
-              // স্লাইডার ০ থেকে ১০০ গেলে প্রতিটি টুলের মাপ এই সীমার মধ্যে বদলায়
-              private static final float PEN_MIN = 0.0015f, PEN_MAX = 0.012f;    // কলম ও আকার (পৃষ্ঠার প্রস্থের ভগ্নাংশ)
-              private static final float HI_MIN = 0.008f, HI_MAX = 0.045f;       // হাইলাইটার (পৃষ্ঠার প্রস্থের ভগ্নাংশ)
-              private static final float ERASER_MIN = 8f, ERASER_MAX = 40f;      // ইরেজার (dp-তে ব্যাসার্ধ)
-
-              // টুলবারের প্রথম সারি: টুল, আইকন, নাম (তিনটির ক্রম একই)
-              private static final int[] TOOLS = {PdfView.HAND, PdfView.PEN, PdfView.HILITE, PdfView.ERASER, PdfView.SELECT};
-              private static final int[] TOOL_ICONS = {IconView.HAND, IconView.PENCIL, IconView.HIGHLIGHTER, IconView.ERASER, IconView.SELECT};
-              private static final String[] TOOL_NAMES = {"হাত — স্ক্রল ও জুম", "কলম", "হাইলাইটার", "ইরেজার", "বক্স সিলেক্ট"};
-
-              // দ্বিতীয় সারি: আকার (ক্রম Shapes.ALL-এর মতো)
-              private static final int[] SHAPE_ICONS = {IconView.LINE, IconView.ARROW, IconView.RECT, IconView.OVAL, IconView.TRIANGLE, IconView.STAR};
-              private static final String[] SHAPE_NAMES = {"সরলরেখা", "তীর", "আয়তক্ষেত্র", "বৃত্ত", "ত্রিভুজ", "তারা"};
+              // স্লাইডারের মান (০–১০০) থেকে আসল মাপ: সর্বনিম্ন + (সর্বোচ্চ − সর্বনিম্ন) × মান/১০০
+              private static final float PEN_MIN = 0.0015f, PEN_MAX = 0.0120f;   // কলম ও আকৃতি (পৃষ্ঠার প্রস্থের ভগ্নাংশ)
+              private static final float HI_MIN = 0.0080f, HI_MAX = 0.0400f;     // হাইলাইটার (পৃষ্ঠার প্রস্থের ভগ্নাংশ)
+              private static final float ER_MIN = 8f, ER_MAX = 40f;              // ইরেজার (dp-তে ব্যাসার্ধ)
 
               // =====================================================================
-              // অবস্থা
+              // ২) শুরু
               // =====================================================================
 
               private Palette pal;
@@ -2780,30 +2900,15 @@
               private IconView toolIcon;
               private int pageCount = 0;
 
-              // এখন কোন টুল, কোন আকার, কোন রং, স্লাইডার কত
+              // এখনকার টুল-অবস্থা
               private int tool = PdfView.HAND;
               private int shape = Shapes.RECT;
-              private int color = START_COLOR;
-              private int size = START_SIZE;
-
-              // প্যানেলের অংশ (ক্লিকে রং বদলানোর জন্য ধরে রাখা)
-              private FrameLayout[] toolCells;
-              private IconView[] toolCellIcons;
-              private FrameLayout[] shapeCells;
-              private IconView[] shapeCellIcons;
-              private View[] dots;
-              private LinearLayout colorBox;
-              private LinearLayout sizeBox;
-              private View preview;
-              private SeekBar seek;
+              private int colorIdx = DEFAULT_COLOR;
+              private int size = DEFAULT_SIZE;
 
               private int dp(int v) {
                   return Palette.dp(this, v);
               }
-
-              // =====================================================================
-              // ২) পর্দা সাজানো
-              // =====================================================================
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
@@ -2817,10 +2922,15 @@
                       return;
                   }
                   setContentView(buildRoot());
+                  applyTool();
                   Annotations ann = new Annotations(store.annFile(book.id));
-                  // মাপের ফাইল থাকলে বই সঙ্গে সঙ্গে খোলে (PageSizes ও PdfView.load দেখুন)
+                  // sizeFile থাকলে বই সঙ্গে সঙ্গে খোলে (PageSizes.java দেখুন)
                   pdf.load(new File(book.file), store.sizeFile(book.id), book.last, ann, this);
               }
+
+              // =====================================================================
+              // ৩) ওপরের বার ও PdfView-এর খবর
+              // =====================================================================
 
               private View buildRoot() {
                   FrameLayout root = new FrameLayout(this);
@@ -2848,6 +2958,7 @@
                   pageInfo.setOnClickListener(v -> askPage());
                   bar.addView(pageInfo, new LinearLayout.LayoutParams(WRAP, WRAP));
 
+                  // টুল বোতাম: যে টুল চালু, তার আইকন দেখায়
                   toolIcon = new IconView(this, IconView.PENCIL, pal.text);
                   toolBtn = new FrameLayout(this);
                   toolBtn.setBackground(pal.box(this, pal.card, pal.line, 12));
@@ -2872,10 +2983,6 @@
                   return root;
               }
 
-              // =====================================================================
-              // ৩) PdfView-এর খবর
-              // =====================================================================
-
               @Override
               public void onReady(int count) {
                   pageCount = count;
@@ -2894,10 +3001,10 @@
                   pageInfo.setText(Palette.bn(index + 1) + " / " + Palette.bn(pageCount));
               }
 
-              /** শুধু পুরোনো বই প্রথমবার খুললে আসে (নতুন বইয়ের মাপ যোগ করার সময়ই মাপা হয়ে যায়)। */
+              /** শুধু পুরোনো বইয়ের প্রথমবার: পৃষ্ঠার মাপ মাপা হচ্ছে, এরপর আর লাগবে না। */
               @Override
               public void onPreparing() {
-                  loading.setText("বইটি প্রথমবার খোলার জন্য প্রস্তুত হচ্ছে…\nশুধু এই একবারই সময় লাগবে।");
+                  loading.setText("প্রথমবার বইটি গোছানো হচ্ছে…\nএকবারই লাগবে, এরপর সঙ্গে সঙ্গে খুলবে।");
               }
 
               private void askPage() {
@@ -2916,52 +3023,82 @@
               }
 
               // =====================================================================
-              // ৪) টুল চালু করা
+              // ৪) টুল ঠিক করা (বাছা টুল, রং ও সাইজ PdfView-কে জানানো)
               // =====================================================================
 
-              /** এখনকার টুলের জন্য মাপ ঠিক করে PdfView-কে জানায়। */
-              private void applyTool() {
-                  pdf.setTool(tool, color, currentWidth());
-                  if (tool == PdfView.SHAPE) {
-                      pdf.setShape(shape);
+              private float penWidth() {
+                  return PEN_MIN + (PEN_MAX - PEN_MIN) * size / 100f;
+              }
+
+              private float hiWidth() {
+                  return HI_MIN + (HI_MAX - HI_MIN) * size / 100f;
+              }
+
+              private float eraserRadiusDp() {
+                  return ER_MIN + (ER_MAX - ER_MIN) * size / 100f;
+              }
+
+              private static int shapeIcon(int s) {
+                  switch (s) {
+                      case Shapes.LINE:
+                          return IconView.LINE;
+                      case Shapes.ARROW:
+                          return IconView.ARROW;
+                      case Shapes.RECT:
+                          return IconView.RECT;
+                      case Shapes.OVAL:
+                          return IconView.OVAL;
+                      case Shapes.TRIANGLE:
+                          return IconView.TRIANGLE;
+                      default:
+                          return IconView.STAR;
                   }
+              }
+
+              /** ওপরের বোতামে কোন আইকন দেখাবে। */
+              private int toolBarIcon() {
+                  switch (tool) {
+                      case PdfView.HILITE:
+                          return IconView.HIGHLIGHTER;
+                      case PdfView.ERASER:
+                          return IconView.ERASER;
+                      case PdfView.SELECT:
+                          return IconView.SELECT;
+                      case PdfView.SHAPE:
+                          return shapeIcon(shape);
+                      default:
+                          return IconView.PENCIL;   // হাত বা কলম
+                  }
+              }
+
+              private void applyTool() {
+                  float width = 0f;
+                  if (tool == PdfView.PEN || tool == PdfView.SHAPE) {
+                      width = penWidth();
+                  } else if (tool == PdfView.HILITE) {
+                      width = hiWidth();
+                  } else if (tool == PdfView.ERASER) {
+                      width = eraserRadiusDp();
+                  }
+                  pdf.setShape(shape);
+                  pdf.setTool(tool, COLORS[colorIdx], width);
+
                   boolean on = tool != PdfView.HAND;
                   toolBtn.setBackground(pal.box(this, on ? pal.accent : pal.card, on ? pal.accent : pal.line, 12));
+                  toolIcon.setKind(toolBarIcon());
                   toolIcon.setColor(on ? pal.onAccent : pal.text);
-                  toolIcon.setKind(topIcon());
               }
 
-              /** স্লাইডারের মান (০–১০০) থেকে এই টুলের আসল মাপ। */
-              private float currentWidth() {
-                  float f = size / 100f;
-                  if (tool == PdfView.HILITE) {
-                      return HI_MIN + (HI_MAX - HI_MIN) * f;
-                  }
-                  if (tool == PdfView.ERASER) {
-                      return ERASER_MIN + (ERASER_MAX - ERASER_MIN) * f;
-                  }
-                  return PEN_MIN + (PEN_MAX - PEN_MIN) * f;
+              private boolean usesColor() {
+                  return tool == PdfView.PEN || tool == PdfView.HILITE || tool == PdfView.SHAPE;
               }
 
-              /** ওপরের বোতামে এখন যে টুল চালু তার আইকন দেখায়। */
-              private int topIcon() {
-                  for (int i = 0; i < TOOLS.length; i++) {
-                      if (TOOLS[i] == tool && tool != PdfView.HAND) {
-                          return TOOL_ICONS[i];
-                      }
-                  }
-                  if (tool == PdfView.SHAPE) {
-                      for (int i = 0; i < Shapes.ALL.length; i++) {
-                          if (Shapes.ALL[i] == shape) {
-                              return SHAPE_ICONS[i];
-                          }
-                      }
-                  }
-                  return IconView.PENCIL;
+              private boolean usesSize() {
+                  return usesColor() || tool == PdfView.ERASER;
               }
 
               // =====================================================================
-              // ৫) টুলবারের প্যানেল
+              // ৫) টুল-বাক্স (ওপরের ডান কোণায় খোলে)
               // =====================================================================
 
               private void togglePanel() {
@@ -2979,248 +3116,41 @@
 
               private void showPanel() {
                   overlay.removeAllViews();
-
                   LinearLayout panel = new LinearLayout(this);
                   panel.setOrientation(LinearLayout.VERTICAL);
                   panel.setBackground(pal.box(this, pal.card, pal.line, 18));
-                  panel.setPadding(dp(8), dp(8), dp(8), dp(8));
-                  panel.setClickable(true);   // প্যানেলের ভেতরে চাপলে বন্ধ হবে না
+                  panel.setPadding(dp(12), dp(8), dp(12), dp(12));
+                  panel.setClickable(true);   // বাক্সের ভেতরে চাপলে বাক্স বন্ধ হবে না
+                  panel.setElevation(dp(8));
 
+                  panel.addView(label("টুল"));
                   panel.addView(toolsRow());
                   panel.addView(label("আকৃতি"));
                   panel.addView(shapesRow());
+                  if (usesColor()) {
+                      panel.addView(label("রং"));
+                      panel.addView(colorRow());
+                  }
+                  if (usesSize()) {
+                      panel.addView(label("সাইজ"));
+                      panel.addView(sizeRow());
+                  }
                   panel.addView(divider());
-                  panel.addView(actionsRow());
+                  panel.addView(actionRow());
 
-                  colorBox = new LinearLayout(this);
-                  colorBox.setOrientation(LinearLayout.VERTICAL);
-                  colorBox.addView(divider());
-                  colorBox.addView(label("রং"));
-                  colorBox.addView(colorRow());
-                  panel.addView(colorBox);
-
-                  sizeBox = new LinearLayout(this);
-                  sizeBox.setOrientation(LinearLayout.VERTICAL);
-                  sizeBox.addView(label("মাপ"));
-                  sizeBox.addView(sizeRow());
-                  panel.addView(sizeBox);
-
-                  int screenW = getResources().getDisplayMetrics().widthPixels;
-                  int w = Math.min(dp(300), screenW - dp(20));
-                  FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, WRAP, Gravity.TOP | Gravity.END);
+                  int width = Math.min(dp(300), getResources().getDisplayMetrics().widthPixels - dp(20));
+                  FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(width, WRAP, Gravity.TOP | Gravity.END);
                   lp.topMargin = dp(62);
                   lp.rightMargin = dp(10);
                   overlay.addView(panel, lp);
                   overlay.setVisibility(View.VISIBLE);
-                  refreshPanel();
               }
 
-              /** টুল/আকার/রং বদলালে প্যানেল নতুন করে না বানিয়ে শুধু বাছাই-চিহ্ন বদলায় (স্লাইডার টানা চলতে থাকে)। */
-              private void refreshPanel() {
-                  for (int i = 0; i < TOOLS.length; i++) {
-                      mark(toolCells[i], toolCellIcons[i], tool == TOOLS[i]);
-                  }
-                  for (int i = 0; i < Shapes.ALL.length; i++) {
-                      mark(shapeCells[i], shapeCellIcons[i], tool == PdfView.SHAPE && shape == Shapes.ALL[i]);
-                  }
-                  boolean draws = tool == PdfView.PEN || tool == PdfView.HILITE || tool == PdfView.SHAPE;
-                  colorBox.setVisibility(draws ? View.VISIBLE : View.GONE);
-                  sizeBox.setVisibility(draws || tool == PdfView.ERASER ? View.VISIBLE : View.GONE);
-                  for (int i = 0; i < dots.length; i++) {
-                      boolean chosen = COLORS[i] == color;
-                      GradientDrawable g = new GradientDrawable();
-                      g.setShape(GradientDrawable.OVAL);
-                      g.setColor(COLORS[i]);
-                      g.setStroke(dp(chosen ? 3 : 1), chosen ? pal.text : pal.line);
-                      dots[i].setBackground(g);
-                  }
-                  updatePreview();
-              }
+              // ----- ছোট সাহায্যকারী -----
 
-              // ---------- প্যানেলের ছোট ছোট অংশ ----------
-
-              /** প্রথম সারি: হাত, কলম, হাইলাইটার, ইরেজার, বক্স সিলেক্ট। */
-              private View toolsRow() {
-                  LinearLayout row = new LinearLayout(this);
-                  toolCells = new FrameLayout[TOOLS.length];
-                  toolCellIcons = new IconView[TOOLS.length];
-                  for (int i = 0; i < TOOLS.length; i++) {
-                      final int t = TOOLS[i];
-                      toolCellIcons[i] = new IconView(this, TOOL_ICONS[i], pal.text);
-                      toolCells[i] = cell(toolCellIcons[i], TOOL_NAMES[i], v -> {
-                          tool = t;
-                          applyTool();
-                          if (t == PdfView.HAND) {
-                              hidePanel();
-                          } else {
-                              refreshPanel();
-                          }
-                      });
-                      row.addView(toolCells[i], cellParams());
-                  }
-                  return row;
-              }
-
-              /** দ্বিতীয় সারি: লাইন, তীর, বক্স, বৃত্ত, ত্রিভুজ, তারা। */
-              private View shapesRow() {
-                  LinearLayout row = new LinearLayout(this);
-                  shapeCells = new FrameLayout[Shapes.ALL.length];
-                  shapeCellIcons = new IconView[Shapes.ALL.length];
-                  for (int i = 0; i < Shapes.ALL.length; i++) {
-                      final int sh = Shapes.ALL[i];
-                      shapeCellIcons[i] = new IconView(this, SHAPE_ICONS[i], pal.text);
-                      shapeCells[i] = cell(shapeCellIcons[i], SHAPE_NAMES[i], v -> {
-                          tool = PdfView.SHAPE;
-                          shape = sh;
-                          applyTool();
-                          refreshPanel();
-                      });
-                      row.addView(shapeCells[i], cellParams());
-                  }
-                  return row;
-              }
-
-              /** তৃতীয় সারি: পূর্বাবস্থা, পুনরায়, বাছা দাগ মোছা। */
-              private View actionsRow() {
-                  LinearLayout row = new LinearLayout(this);
-                  row.setGravity(Gravity.CENTER);
-
-                  row.addView(action(IconView.UNDO, "পূর্বাবস্থা", () -> {
-                      if (!pdf.undo()) {
-                          Ui.toast(this, pal, "ফেরানোর মতো কিছু নেই", Ui.INFO);
-                      }
-                  }), actionParams());
-
-                  row.addView(action(IconView.REDO, "পুনরায়", () -> {
-                      if (!pdf.redo()) {
-                          Ui.toast(this, pal, "আবার করার মতো কিছু নেই", Ui.INFO);
-                      }
-                  }), actionParams());
-
-                  row.addView(action(IconView.TRASH, "বাছা দাগ মুছুন", () -> {
-                      if (!pdf.deletePicked()) {
-                          Ui.toast(this, pal, "আগে “বক্স সিলেক্ট” দিয়ে দাগ বেছে নিন", Ui.INFO);
-                      }
-                  }), actionParams());
-                  return row;
-              }
-
-              /** সবার জন্য একটাই রঙের সারি। */
-              private View colorRow() {
-                  LinearLayout row = new LinearLayout(this);
-                  row.setGravity(Gravity.CENTER);
-                  row.setPadding(0, dp(4), 0, dp(6));
-                  dots = new View[COLORS.length];
-                  for (int i = 0; i < COLORS.length; i++) {
-                      final int c = COLORS[i];
-                      View dot = new View(this);
-                      dot.setOnClickListener(v -> {
-                          color = c;
-                          applyTool();
-                          refreshPanel();
-                      });
-                      dots[i] = dot;
-                      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(26), dp(26));
-                      lp.leftMargin = dp(3);
-                      lp.rightMargin = dp(3);
-                      row.addView(dot, lp);
-                  }
-                  return row;
-              }
-
-              /** সবার জন্য একটাই মাপের স্লাইডার, পাশে ছোট নমুনা বিন্দু। */
-              private View sizeRow() {
-                  LinearLayout row = new LinearLayout(this);
-                  row.setGravity(Gravity.CENTER_VERTICAL);
-
-                  seek = new SeekBar(this);
-                  seek.setMax(100);
-                  seek.setProgress(size);
-                  seek.setPadding(dp(12), 0, dp(12), 0);
-                  ColorStateList blue = ColorStateList.valueOf(SLIDER_COLOR);
-                  seek.setProgressTintList(blue);
-                  seek.setThumbTintList(blue);
-                  seek.setProgressBackgroundTintList(ColorStateList.valueOf(pal.line));
-                  seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                      @Override
-                      public void onProgressChanged(SeekBar s, int value, boolean fromUser) {
-                          size = value;
-                          applyTool();
-                          updatePreview();
-                      }
-
-                      @Override
-                      public void onStartTrackingTouch(SeekBar s) {
-                      }
-
-                      @Override
-                      public void onStopTrackingTouch(SeekBar s) {
-                      }
-                  });
-                  row.addView(seek, new LinearLayout.LayoutParams(0, dp(36), 1f));
-
-                  FrameLayout box = new FrameLayout(this);
-                  preview = new View(this);
-                  box.addView(preview, new FrameLayout.LayoutParams(dp(10), dp(10), Gravity.CENTER));
-                  row.addView(box, new LinearLayout.LayoutParams(dp(34), dp(34)));
-                  return row;
-              }
-
-              /** নমুনা বিন্দুর মাপ ও রং এখনকার বাছাইয়ের সঙ্গে মেলায়। */
-              private void updatePreview() {
-                  if (preview == null) {
-                      return;
-                  }
-                  int d = dp(6 + Math.round(20 * size / 100f));
-                  FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(d, d, Gravity.CENTER);
-                  preview.setLayoutParams(lp);
-                  GradientDrawable g = new GradientDrawable();
-                  g.setShape(GradientDrawable.OVAL);
-                  g.setColor(tool == PdfView.ERASER ? pal.muted : color);
-                  preview.setBackground(g);
-              }
-
-              // ---------- ছোট সাহায্যকারী ----------
-
-              private FrameLayout cell(IconView icon, String desc, View.OnClickListener l) {
-                  FrameLayout f = new FrameLayout(this);
-                  f.addView(icon, new FrameLayout.LayoutParams(MATCH, MATCH));
-                  f.setContentDescription(desc);
-                  f.setOnClickListener(l);
-                  return f;
-              }
-
-              private LinearLayout.LayoutParams cellParams() {
-                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(42), 1f);
-                  lp.leftMargin = dp(2);
-                  lp.rightMargin = dp(2);
-                  return lp;
-              }
-
-              private LinearLayout.LayoutParams actionParams() {
-                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(64), dp(42));
-                  lp.leftMargin = dp(4);
-                  lp.rightMargin = dp(4);
-                  return lp;
-              }
-
-              /** পূর্বাবস্থা/পুনরায়/মোছার বোতাম (বাছাই-চিহ্ন নেই, শুধু চাপলে কাজ করে)। */
-              private View action(int icon, String desc, final Runnable r) {
-                  IconView ic = new IconView(this, icon, pal.text);
-                  FrameLayout f = cell(ic, desc, v -> r.run());
-                  f.setBackground(pal.box(this, pal.bg, 0, 12));
-                  return f;
-              }
-
-              /** বাছা থাকলে রঙিন ঘর, না থাকলে সাধারণ ঘর। */
-              private void mark(FrameLayout f, IconView ic, boolean active) {
-                  f.setBackground(pal.box(this, active ? pal.accent : pal.bg, 0, 12));
-                  ic.setColor(active ? pal.onAccent : pal.text);
-              }
-
-              private TextView label(String s) {
+              private View label(String s) {
                   TextView t = Palette.tv(this, s, 12, pal.muted, true);
-                  t.setPadding(dp(6), dp(8), 0, dp(4));
+                  t.setPadding(dp(2), dp(10), 0, dp(4));
                   return t;
               }
 
@@ -3228,10 +3158,194 @@
                   View v = new View(this);
                   v.setBackgroundColor(pal.line);
                   LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, 1);
-                  lp.topMargin = dp(8);
-                  lp.bottomMargin = dp(2);
+                  lp.topMargin = dp(12);
+                  lp.bottomMargin = dp(8);
                   v.setLayoutParams(lp);
                   return v;
+              }
+
+              private LinearLayout row() {
+                  LinearLayout r = new LinearLayout(this);
+                  r.setOrientation(LinearLayout.HORIZONTAL);
+                  r.setGravity(Gravity.CENTER_VERTICAL);
+                  return r;
+              }
+
+              /** সারিতে সমান মাপের ঘর যোগ করে। */
+              private void addCell(LinearLayout row, View cell) {
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+                  lp.leftMargin = dp(3);
+                  lp.rightMargin = dp(3);
+                  row.addView(cell, lp);
+              }
+
+              /** আইকনসহ একটি গোল-কোণা ঘর। active = বাছা টুল (রঙিন), dim = এখন কাজ করে না (ফ্যাকাশে)। */
+              private View iconCell(int icon, boolean active, boolean dim, String desc, View.OnClickListener l) {
+                  FrameLayout f = new FrameLayout(this);
+                  f.setBackground(pal.box(this, active ? pal.accent : pal.bg, active ? pal.accent : pal.line, 12));
+                  f.addView(new IconView(this, icon, active ? pal.onAccent : pal.text), new FrameLayout.LayoutParams(MATCH, MATCH));
+                  f.setAlpha(dim ? 0.35f : 1f);
+                  f.setContentDescription(desc);
+                  f.setOnClickListener(l);
+                  return f;
+              }
+
+              // ----- টুলের সারি -----
+
+              private void pickTool(int t) {
+                  tool = t;
+                  applyTool();
+                  if (t == PdfView.HAND) {
+                      hidePanel();
+                  } else {
+                      showPanel();
+                  }
+              }
+
+              private View toolsRow() {
+                  LinearLayout r = row();
+                  addCell(r, iconCell(IconView.HAND, tool == PdfView.HAND, false, "হাত — স্ক্রল ও জুম", v -> pickTool(PdfView.HAND)));
+                  addCell(r, iconCell(IconView.PENCIL, tool == PdfView.PEN, false, "কলম", v -> pickTool(PdfView.PEN)));
+                  addCell(r, iconCell(IconView.HIGHLIGHTER, tool == PdfView.HILITE, false, "হাইলাইটার", v -> pickTool(PdfView.HILITE)));
+                  addCell(r, iconCell(IconView.ERASER, tool == PdfView.ERASER, false, "ইরেজার", v -> pickTool(PdfView.ERASER)));
+                  addCell(r, iconCell(IconView.SELECT, tool == PdfView.SELECT, false, "বক্স সিলেক্ট", v -> pickTool(PdfView.SELECT)));
+                  return r;
+              }
+
+              // ----- আকৃতির সারি (Shapes.ALL-এর ক্রমে) -----
+
+              private View shapesRow() {
+                  LinearLayout r = row();
+                  for (final int s : Shapes.ALL) {
+                      boolean active = tool == PdfView.SHAPE && shape == s;
+                      addCell(r, iconCell(shapeIcon(s), active, false, "আকৃতি", v -> {
+                          tool = PdfView.SHAPE;
+                          shape = s;
+                          applyTool();
+                          showPanel();
+                      }));
+                  }
+                  return r;
+              }
+
+              // ----- কমন রঙের সারি -----
+
+              private View colorRow() {
+                  LinearLayout r = row();
+                  r.setGravity(Gravity.CENTER);
+                  for (int i = 0; i < COLORS.length; i++) {
+                      final int idx = i;
+                      View dot = new View(this);
+                      GradientDrawable g = new GradientDrawable();
+                      g.setShape(GradientDrawable.OVAL);
+                      g.setColor(COLORS[i]);
+                      g.setStroke(dp(i == colorIdx ? 3 : 1), i == colorIdx ? pal.text : pal.line);
+                      dot.setBackground(g);
+                      dot.setOnClickListener(v -> {
+                          colorIdx = idx;
+                          applyTool();
+                          showPanel();
+                      });
+                      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(26), dp(26));
+                      lp.leftMargin = dp(3);
+                      lp.rightMargin = dp(3);
+                      r.addView(dot, lp);
+                  }
+                  return r;
+              }
+
+              // ----- কমন সাইজ স্লাইডার -----
+
+              /** স্লাইডারের পাশের ছোট নমুনা: বর্তমান রং ও সাইজ কেমন হবে দেখায়। */
+              private final class Swatch extends View {
+                  private final Paint sp = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+                  Swatch(Context c) {
+                      super(c);
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      float cx = getWidth() / 2f;
+                      float cy = getHeight() / 2f;
+                      float maxR = Math.min(getWidth(), getHeight()) / 2f - dp(2);
+                      float t = size / 100f;
+                      if (tool == PdfView.ERASER) {
+                          sp.setStyle(Paint.Style.STROKE);
+                          sp.setStrokeWidth(dp(2));
+                          sp.setColor(pal.muted);
+                          c.drawCircle(cx, cy, maxR * (0.3f + 0.7f * t), sp);
+                      } else {
+                          int col = COLORS[colorIdx];
+                          if (tool == PdfView.HILITE) {
+                              col = (col & 0x00FFFFFF) | 0x73000000;
+                          }
+                          sp.setStyle(Paint.Style.FILL);
+                          sp.setColor(col);
+                          c.drawCircle(cx, cy, maxR * (0.12f + 0.88f * t), sp);
+                      }
+                  }
+              }
+
+              private View sizeRow() {
+                  LinearLayout r = row();
+                  final Swatch sw = new Swatch(this);
+                  SeekBar sb = new SeekBar(this);
+                  sb.setMax(100);
+                  sb.setProgress(size);
+                  ColorStateList tint = ColorStateList.valueOf(pal.dark ? pal.text : pal.accent);
+                  sb.setProgressTintList(tint);
+                  sb.setThumbTintList(tint);
+                  sb.setProgressBackgroundTintList(ColorStateList.valueOf(pal.line));
+                  sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      @Override
+                      public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                          size = value;
+                          applyTool();      // এখানে বাক্স নতুন করে আঁকা হয় না, তাই টানতে অসুবিধা হয় না
+                          sw.invalidate();
+                      }
+
+                      @Override
+                      public void onStartTrackingTouch(SeekBar bar) {
+                      }
+
+                      @Override
+                      public void onStopTrackingTouch(SeekBar bar) {
+                      }
+                  });
+                  r.addView(sb, new LinearLayout.LayoutParams(0, WRAP, 1f));
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(44), dp(44));
+                  lp.leftMargin = dp(8);
+                  r.addView(sw, lp);
+                  return r;
+              }
+
+              // ----- কাজের সারি: পূর্বাবস্থা, পুনরায়, বাছা দাগ মোছা -----
+
+              private View actionRow() {
+                  LinearLayout r = row();
+                  addCell(r, iconCell(IconView.UNDO, false, false, "পূর্বাবস্থা", v -> {
+                      if (!pdf.undo()) {
+                          Ui.toast(this, pal, "ফেরানোর মতো কিছু নেই", Ui.INFO);
+                      }
+                      showPanel();
+                  }));
+                  addCell(r, iconCell(IconView.REDO, false, false, "পুনরায়", v -> {
+                      if (!pdf.redo()) {
+                          Ui.toast(this, pal, "আবার করার মতো কিছু নেই", Ui.INFO);
+                      }
+                      showPanel();
+                  }));
+                  boolean canDelete = tool == PdfView.SELECT && pdf.hasPick();
+                  addCell(r, iconCell(IconView.TRASH, false, !canDelete, "বাছা দাগ মুছুন", v -> {
+                      if (pdf.deletePicked()) {
+                          Ui.toast(this, pal, "মুছে ফেলা হয়েছে (পূর্বাবস্থায় ফেরানো যাবে)", Ui.INFO);
+                      } else {
+                          Ui.toast(this, pal, "আগে বক্স সিলেক্ট দিয়ে দাগ বাছুন", Ui.WARN);
+                      }
+                      showPanel();
+                  }));
+                  return r;
               }
 
               // =====================================================================
@@ -3284,10 +3398,10 @@
           import java.util.ArrayList;
 
           /**
-           * সেটিংস: "গাঢ় থিম" সুইচ (থিম বদলানোর একমাত্র জায়গা) আর "ট্র্যাশ" (দেখা, ফিরিয়ে আনা, চিরতরে মোছা)।
-           * নতুন অপশন পরে showMenu()-তে যোগ করুন।
+           * সেটিংস: গাঢ় থিমের সুইচ (থিম বদলানোর একমাত্র জায়গা) আর "ট্র্যাশ" (দেখা, ফিরিয়ে আনা, চিরতরে মোছা)।
+           * নতুন অপশন পরে এখানেই যোগ হবে: showMenu()-তে একটি সারি যোগ করুন।
            *
-           * সূচি:  ১) পর্দার কাঠামো   ২) সেটিংসের তালিকা   ৩) ট্র্যাশ
+           * সূচি:  ১) পর্দা সাজানো   ২) সেটিংসের তালিকা (থিম সুইচ ও ট্র্যাশ সারি)   ৩) ট্র্যাশ
            */
           public class SettingsActivity extends Activity {
 
@@ -3306,7 +3420,7 @@
               }
 
               // =====================================================================
-              // ১) পর্দার কাঠামো
+              // ১) পর্দা সাজানো
               // =====================================================================
 
               @Override
@@ -3432,76 +3546,60 @@
                   body.removeAllViews();
                   ArrayList<Store.Book> list = store.trashList();
                   emptyAll.setVisibility(list.isEmpty() ? View.GONE : View.VISIBLE);
-
                   if (list.isEmpty()) {
-                      TextView e = Palette.tv(this, "ট্র্যাশ খালি।\nমোছা বইগুলো এখানে জমা থাকে।", 16, pal.muted, false);
+                      TextView e = Palette.tv(this, "ট্র্যাশ খালি।", 16, pal.muted, false);
                       e.setGravity(Gravity.CENTER);
                       e.setPadding(dp(24), dp(56), dp(24), dp(24));
                       body.addView(e, new LinearLayout.LayoutParams(MATCH, WRAP));
                       return;
                   }
-
-                  TextView info = Palette.tv(this, Palette.bn(list.size()) + " টি বই • মোট " + sizeText(store.trashBytes()),
-                          14, pal.muted, false);
-                  info.setPadding(dp(4), dp(4), dp(4), dp(12));
-                  body.addView(info);
-
-                  for (Store.Book b : list) {
+                  long mb = Math.round(store.trashBytes() / 1048576.0);
+                  TextView sum = Palette.tv(this, "ট্র্যাশে জমা আছে " + Palette.bn(mb) + " MB", 13, pal.muted, false);
+                  sum.setPadding(dp(4), 0, 0, dp(10));
+                  body.addView(sum);
+                  for (final Store.Book b : list) {
                       body.addView(trashRow(b));
                   }
               }
 
-              /** ট্র্যাশের একটি বই: নাম, বিভাগ ও আকার, নিচে দুটি বোতাম। */
               private View trashRow(final Store.Book b) {
                   LinearLayout card = new LinearLayout(this);
                   card.setOrientation(LinearLayout.VERTICAL);
-                  card.setPadding(dp(16), dp(14), dp(16), dp(14));
+                  card.setPadding(dp(16), dp(16), dp(16), dp(12));
                   card.setBackground(pal.box(this, pal.card, pal.line, 14));
-
                   card.addView(Palette.tv(this, b.title, 16, pal.text, true));
-
-                  String sub = (b.catName == null || b.catName.isEmpty() ? "" : b.catName + " • ")
-                          + sizeText(new java.io.File(b.file).length());
-                  TextView s = Palette.tv(this, sub, 13, pal.muted, false);
-                  s.setPadding(0, dp(4), 0, dp(12));
-                  card.addView(s);
-
-                  LinearLayout btns = new LinearLayout(this);
-                  TextView back = Ui.button(this, pal, "ফিরিয়ে আনুন", 1);
-                  back.setOnClickListener(v -> {
+                  if (!b.catName.isEmpty()) {
+                      TextView c = Palette.tv(this, "বিভাগ: " + b.catName, 13, pal.muted, false);
+                      c.setPadding(0, dp(4), 0, 0);
+                      card.addView(c);
+                  }
+                  TextView restore = Ui.button(this, pal, "ফিরিয়ে আনুন", 0);
+                  restore.setOnClickListener(v -> {
                       store.restore(b);
                       showTrash();
-                      Ui.toast(this, pal, "বইটি ফিরিয়ে আনা হয়েছে");
+                      Ui.toast(this, pal, "ফিরিয়ে আনা হয়েছে");
                   });
-                  TextView del = Ui.button(this, pal, "চিরতরে মুছুন", 2);
-                  del.setOnClickListener(v -> Ui.confirm(this, pal, "চিরতরে মুছবেন?",
-                          "“" + b.title + "” আর ফেরানো যাবে না। এর সব দাগও মুছে যাবে।",
+                  TextView gone = Ui.button(this, pal, "চিরতরে মুছুন", 2);
+                  gone.setOnClickListener(v -> Ui.confirm(this, pal, "চিরতরে মুছবেন?",
+                          "“" + b.title + "” অ্যাপ থেকে সম্পূর্ণ মুছে যাবে, দাগগুলোও যাবে। এটি আর ফেরানো যাবে না।",
                           "চিরতরে মুছুন", "থাক", true, () -> {
                               store.deleteForever(b);
                               showTrash();
-                              Ui.toast(this, pal, "চিরতরে মুছে ফেলা হয়েছে");
+                              Ui.toast(this, pal, "মুছে ফেলা হয়েছে", Ui.INFO);
                           }));
-                  LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, WRAP, 1f);
-                  l1.rightMargin = dp(6);
-                  LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(0, WRAP, 1f);
-                  l2.leftMargin = dp(6);
-                  btns.addView(back, l1);
-                  btns.addView(del, l2);
+                  LinearLayout btns = new LinearLayout(this);
+                  btns.setGravity(Gravity.END);
+                  btns.setPadding(0, dp(12), 0, 0);
+                  btns.addView(restore, new LinearLayout.LayoutParams(WRAP, WRAP));
+                  LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(WRAP, WRAP);
+                  gl.leftMargin = dp(10);
+                  btns.addView(gone, gl);
                   card.addView(btns, new LinearLayout.LayoutParams(MATCH, WRAP));
 
                   LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
                   lp.bottomMargin = dp(10);
                   card.setLayoutParams(lp);
                   return card;
-              }
-
-              /** বাইট -> বাংলা সংখ্যায় "কেবি / এমবি"। */
-              private static String sizeText(long bytes) {
-                  if (bytes < 1024L * 1024L) {
-                      return Palette.bn(Math.max(1L, bytes / 1024L)) + " কেবি";
-                  }
-                  long tenths = bytes * 10L / (1024L * 1024L);
-                  return Palette.bn(tenths / 10L) + "." + Palette.bn(tenths % 10L) + " এমবি";
               }
           }
           BOIGHOR_EOF
@@ -4386,3 +4484,140 @@
               }
           }
           BOIGHOR_EOF
+          cat > app/src/main/res/drawable/ic_fg.xml <<'BOIGHOR_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M30,34 L54,40 L78,34 L78,76 L54,82 L30,76 Z" />
+              <path
+                  android:fillColor="#1F7A5C"
+                  android:pathData="M52,40 L56,40 L56,82 L52,82 Z" />
+          </vector>
+          BOIGHOR_EOF
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'BOIGHOR_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_bg" />
+              <foreground android:drawable="@drawable/ic_fg" />
+          </adaptive-icon>
+          BOIGHOR_EOF
+          cat > app/src/main/res/values-night/colors.xml <<'BOIGHOR_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="win_bg">#101113</color>
+          </resources>
+          BOIGHOR_EOF
+          cat > app/src/main/res/values/colors.xml <<'BOIGHOR_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_bg">#1F7A5C</color>
+              <color name="win_bg">#F6F6F4</color>
+          </resources>
+          BOIGHOR_EOF
+          cat > app/src/main/res/values/styles.xml <<'BOIGHOR_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
+                  <item name="android:windowBackground">@color/win_bg</item>
+              </style>
+          </resources>
+          BOIGHOR_EOF
+          cat > build.gradle <<'BOIGHOR_EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          BOIGHOR_EOF
+          cat > gradle.properties <<'BOIGHOR_EOF'
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          BOIGHOR_EOF
+          cat > settings.gradle <<'BOIGHOR_EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "Boighor"
+          include ':app'
+          BOIGHOR_EOF
+          base64 -d > app/boighor.p12 <<'BOIGHOR_EOF'
+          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
+          4QICJxA=
+          BOIGHOR_EOF
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare Android SDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || true
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon
+      - name: Publish APK as a release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.run_number }}
+          name: Boighor APK ${{ github.run_number }}
+          files: app/build/outputs/apk/debug/app-debug.apk
