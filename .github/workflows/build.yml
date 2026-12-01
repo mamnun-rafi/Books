@@ -36,8 +36,8 @@ jobs:
                   applicationId 'com.boighor.app'
                   minSdk 26
                   targetSdk 34
-                  versionCode 6
-                  versionName '6.0'
+                  versionCode 7
+                  versionName '7.0'
               }
 
               // স্থায়ী সই-চাবি: এতে পরের আপডেটগুলো পুরোনো অ্যাপের ওপরেই ইনস্টল হবে, বই মুছবে না
@@ -814,13 +814,13 @@ jobs:
                       case SELECT: {   // বক্স সিলেক্ট (ড্যাশ-দেওয়া বক্স ও কোণার বিন্দু)
                           p.setStrokeWidth(s * 0.06f);
                           p.setPathEffect(new DashPathEffect(new float[]{r * 0.5f, r * 0.4f}, 0f));
-                          rf.set(px(-1.3f), py(-1.0f), px(1.3f), py(1.0f));
+                          rf.set(px(-1.15f), py(-1.15f), px(1.15f), py(1.15f));
                           c.drawRoundRect(rf, r * 0.15f, r * 0.15f, p);
                           p.setPathEffect(null);
-                          dot(c, -1.3f, -1.0f, 0.2f);
-                          dot(c, 1.3f, -1.0f, 0.2f);
-                          dot(c, -1.3f, 1.0f, 0.2f);
-                          dot(c, 1.3f, 1.0f, 0.2f);
+                          dot(c, -1.15f, -1.15f, 0.2f);
+                          dot(c, 1.15f, -1.15f, 0.2f);
+                          dot(c, -1.15f, 1.15f, 0.2f);
+                          dot(c, 1.15f, 1.15f, 0.2f);
                           break;
                       }
 
@@ -898,7 +898,7 @@ jobs:
                           break;
 
                       case RECT:
-                          roundDuo(c, -1.25f, -0.9f, 1.25f, 0.9f, 0.2f, 35);
+                          roundDuo(c, -1.1f, -1.1f, 1.1f, 1.1f, 0.2f, 35);
                           break;
 
                       case OVAL:
@@ -1337,10 +1337,12 @@ jobs:
 
               private void bookMenu(final Store.Book b) {
                   Ui.choose(this, pal, IconView.BOOK, b.title,
-                          new String[]{Lang.t("Move to another category", "অন্য বিভাগে নিন"), Lang.t("Delete", "মুছুন")},
-                          new int[]{IconView.FOLDER, IconView.TRASH},
+                          new String[]{Lang.t("Rename", "নাম বদলান"), Lang.t("Move to another category", "অন্য বিভাগে নিন"), Lang.t("Delete", "মুছুন")},
+                          new int[]{IconView.PENCIL, IconView.FOLDER, IconView.TRASH},
                           which -> {
                               if (which == 0) {
+                                  renameBook(b);
+                              } else if (which == 1) {
                                   moveBook(b);
                               } else {
                                   Ui.confirm(this, pal, IconView.BOOK, Lang.t("Delete this book?", "বইটি মুছবেন?"),
@@ -1352,6 +1354,17 @@ jobs:
                                               Ui.toast(this, pal, Lang.t("Moved to Trash", "ট্র্যাশে পাঠানো হয়েছে"));
                                           });
                               }
+                          });
+              }
+
+              private void renameBook(final Store.Book b) {
+                  Ui.input(this, pal, IconView.PENCIL, Lang.t("Rename book", "বইয়ের নাম বদলান"), null,
+                          Lang.t("Book name", "বইয়ের নাম"),
+                          InputType.TYPE_CLASS_TEXT, Lang.t("Save", "সেভ করুন"), b.title, name -> {
+                              b.title = name;
+                              store.save();
+                              renderBooks();
+                              Ui.toast(this, pal, Lang.t("Name changed", "নাম বদলানো হয়েছে"));
                           });
               }
 
@@ -1901,6 +1914,8 @@ jobs:
 
               // PdfRenderer একসাথে একটাই কাজ পারে, তাই সব আঁকার কাজ এই একটা থ্রেডে
               private final ExecutorService exec = Executors.newSingleThreadExecutor();
+              // ডিস্ক-ক্যাশ থেকে পাতা পড়ার আলাদা থ্রেড: PDF খোলা বা ভারী আঁকার কাজের জন্য অপেক্ষা করতে হয় না
+              private final ExecutorService diskExec = Executors.newSingleThreadExecutor();
               private volatile boolean closed = false;
               private volatile PdfRenderer renderer;
               private volatile ParcelFileDescriptor fd;
@@ -1922,7 +1937,10 @@ jobs:
               private volatile int visFirst = 0;
               private volatile int visLast = 0;
 
-              private LruCache<Integer, Bitmap> base;
+              private final LruCache<String, Bitmap> base = PageCache.mem();   // সব বইয়ের একই মেমরি-ক্যাশ (বই বন্ধ করলেও থাকে)
+              private File pageDir;           // পাতার ছবির স্থায়ী ফোল্ডার (ডিস্ক-ক্যাশ)
+              private String bookKey = "";    // এই বইয়ের পরিচয় (ক্যাশের চাবি)
+              private int baseW = 0;          // ক্যাশের পাতার প্রস্থ (পিক্সেল)
               private final HashSet<Integer> pending = new HashSet<Integer>();
               private final HashSet<Integer> failedPages = new HashSet<Integer>();
               private final HashMap<Integer, Tile> tiles = new HashMap<Integer, Tile>();
@@ -2082,10 +2100,12 @@ jobs:
                * সেভ করা পৃষ্ঠা-মাপ (sizeCache) থাকলে সঙ্গে সঙ্গে পাতা সাজিয়ে দেখায়, PDF খোলা চলে পেছনে।
                * না থাকলে (পুরোনো বই, প্রথমবার) একবার মেপে ফাইলে রাখে; পরের বার আর মাপতে হয় না।
                */
-              void load(final File f, final File sizeCache, int start, Annotations a, Host h) {
+              void load(final File f, final File sizeCache, String bookId, File pages, int start, Annotations a, Host h) {
                   host = h;
                   ann = a;
                   startPage = start;
+                  bookKey = bookId;
+                  pageDir = pages;
 
                   final float[] cached = PageSizes.read(f, sizeCache);
                   if (cached != null) {
@@ -2166,6 +2186,7 @@ jobs:
                   flush();
                   exec.execute(() -> closeQuietly(renderer, fd));
                   exec.shutdown();
+                  diskExec.shutdown();
               }
 
               /** জমে থাকা দাগ ফাইলে সেভ করে। */
@@ -2206,15 +2227,7 @@ jobs:
                       y += ratio[i] * vw + gap;
                   }
                   docH = y - gap;
-                  int bw = Math.round(vw);
-                  long pageBytes = (long) bw * Math.round(bw * ratio[0]) * 4L;
-                  long maxBytes = Math.max(Runtime.getRuntime().maxMemory() / 5, pageBytes * 5);
-                  base = new LruCache<Integer, Bitmap>((int) Math.min(Integer.MAX_VALUE, maxBytes)) {
-                      @Override
-                      protected int sizeOf(Integer key, Bitmap value) {
-                          return value.getByteCount();
-                      }
-                  };
+                  baseW = Math.round(vw);   // ক্যাশের চাবিতে প্রস্থ থাকে, তাই একই প্রস্থে আঁকা পাতা আবার কাজে লাগে
                   pending.clear();
                   failedPages.clear();
                   tiles.clear();
@@ -2322,27 +2335,32 @@ jobs:
               @Override
               protected void onDraw(Canvas c) {
                   c.drawColor(bgColor);
-                  if (pages == 0 || vw <= 0f || top.length != pages || base == null) {
+                  if (pages == 0 || vw <= 0f || top.length != pages || baseW <= 0) {
                       return;
                   }
                   int first = pageAt(-ty / scale);
                   int last = first;
                   for (int i = first; i < pages; i++) {
-                      float t = ty + top[i] * scale;
-                      if (t > vh) {
+                      if (ty + top[i] * scale > vh) {
                           break;
                       }
                       last = i;
+                  }
+                  // দেখা যাওয়া পাতার সীমা আঁকার আগেই ঠিক করা হয়, নইলে পেছনের কাজ পাতাটিকে "দূরে" ভেবে বাদ দিত
+                  visFirst = first;
+                  visLast = last;
+                  for (int i = first; i <= last; i++) {
+                      float t = ty + top[i] * scale;
                       float b = t + ratio[i] * vw * scale;
                       if (b < 0f) {
                           continue;
                       }
                       drawPage(c, i, t, b);
                   }
-                  visFirst = first;
-                  visLast = last;
-                  if (last + 1 < pages) {
-                      requestBase(last + 1);
+                  for (int k = 1; k <= 2; k++) {
+                      if (last + k < pages) {
+                          requestBase(last + k);
+                      }
                   }
                   if (first - 1 >= 0) {
                       requestBase(first - 1);
@@ -2356,7 +2374,7 @@ jobs:
                   float l = tx;
                   float r = tx + vw * scale;
                   dst.set(l, t, r, b);
-                  Bitmap bm = base.get(i);
+                  Bitmap bm = base.get(key(i));
                   if (bm != null) {
                       c.drawBitmap(bm, null, dst, bp);
                   } else {
@@ -2421,42 +2439,85 @@ jobs:
                   c.restore();
               }
 
-              /** পুরো পৃষ্ঠার সাধারণ মানের ছবি (পর্দার প্রস্থের সমান)। */
+              private String key(int i) {
+                  return bookKey + "@" + baseW + ":" + i;
+              }
+
+              /**
+               * পুরো পৃষ্ঠার সাধারণ মানের ছবি (পর্দার প্রস্থের সমান)।
+               * আগে স্থায়ী ডিস্ক-ক্যাশ দেখে (PDF খোলার অপেক্ষা ছাড়াই সঙ্গে সঙ্গে আসে);
+               * না থাকলে PDF থেকে এঁকে ডিস্কে রেখে দেয়, তাই একটি পাতা জীবনে একবারই আঁকতে হয়।
+               */
               private void requestBase(final int i) {
-                  if (base == null || pending.contains(i) || failedPages.contains(i) || base.get(i) != null) {
+                  if (baseW <= 0 || pending.contains(i) || failedPages.contains(i) || base.get(key(i)) != null) {
                       return;
                   }
                   pending.add(i);
-                  final int bw = Math.round(vw);
-                  final LruCache<Integer, Bitmap> cache = base;
-                  exec.execute(() -> {
-                      Bitmap bm = null;
-                      boolean bad = false;
-                      if (!closed && i >= visFirst - 2 && i <= visLast + 2) {
+                  final int bw = baseW;
+                  final String k = key(i);
+                  final File saved = pageDir == null ? null : PageCache.file(pageDir, bw, i);
+                  final LruCache<String, Bitmap> cache = base;
+                  try {
+                      diskExec.execute(() -> {
+                          if (closed || i < visFirst - 2 || i > visLast + 2) {
+                              deliver(i, k, cache, null, false);
+                              return;
+                          }
+                          Bitmap hit = PageCache.readDisk(saved);
+                          if (hit != null) {
+                              deliver(i, k, cache, hit, false);
+                              return;
+                          }
                           try {
-                              PdfRenderer.Page pg = renderer.openPage(i);
-                              int bh = Math.max(1, Math.round(bw * (float) pg.getHeight() / pg.getWidth()));
-                              bm = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
-                              bm.eraseColor(Color.WHITE);
-                              pg.render(bm, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
-                              pg.close();
-                          } catch (Throwable e) {
-                              bm = null;
-                              bad = true;
-                          }
-                      }
-                      final Bitmap fb = bm;
-                      final boolean fbad = bad;
-                      post(() -> {
-                          pending.remove(i);
-                          if (fbad) {
-                              failedPages.add(i);
-                          }
-                          if (fb != null && cache == base) {
-                              cache.put(i, fb);
-                              postInvalidateOnAnimation();
+                              exec.execute(() -> {
+                                  Bitmap bm = null;
+                                  boolean bad = false;
+                                  if (!closed && i >= visFirst - 2 && i <= visLast + 2) {
+                                      try {
+                                          PdfRenderer.Page pg = renderer.openPage(i);
+                                          int bh = Math.max(1, Math.round(bw * (float) pg.getHeight() / pg.getWidth()));
+                                          bm = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+                                          bm.eraseColor(Color.WHITE);
+                                          pg.render(bm, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                                          pg.close();
+                                      } catch (Throwable e) {
+                                          bm = null;
+                                          bad = true;
+                                      }
+                                  }
+                                  if (bm != null && saved != null) {
+                                      final Bitmap toSave = bm;
+                                      try {
+                                          diskExec.execute(() -> PageCache.writeDisk(saved, toSave));
+                                      } catch (RuntimeException e) {
+                                          // বই বন্ধ হয়ে গেছে; সেভ না হলে পরের বার আবার আঁকা হবে
+                                      }
+                                  }
+                                  deliver(i, k, cache, bm, bad);
+                              });
+                          } catch (RuntimeException e) {
+                              deliver(i, k, cache, null, false);
                           }
                       });
+                  } catch (RuntimeException e) {
+                      pending.remove(i);
+                  }
+              }
+
+              /** তৈরি পাতা (বা ব্যর্থতা) মেমরি-ক্যাশে রেখে UI থ্রেডে জানায়। */
+              private void deliver(final int i, final String k, final LruCache<String, Bitmap> cache,
+                                   final Bitmap bm, final boolean bad) {
+                  if (bm != null) {
+                      cache.put(k, bm);
+                  }
+                  post(() -> {
+                      pending.remove(i);
+                      if (bad) {
+                          failedPages.add(i);
+                      }
+                      if (!closed && (bm != null || !bad)) {
+                          postInvalidateOnAnimation();   // বাদ পড়া পাতা আবার চেষ্টা হয়
+                      }
                   });
               }
 
@@ -3461,7 +3522,7 @@ jobs:
                   setContentView(buildRoot());
                   Annotations ann = new Annotations(store.annFile(book.id));
                   // মাপের ফাইল থাকলে বই সঙ্গে সঙ্গে খোলে (PageSizes ও PdfView.load দেখুন)
-                  pdf.load(new File(book.file), store.sizeFile(book.id), book.last, ann, this);
+                  pdf.load(new File(book.file), store.sizeFile(book.id), book.id, store.pageDir(book.id), book.last, ann, this);
               }
 
               private View buildRoot() {
@@ -4438,6 +4499,15 @@ jobs:
                   return new File(d, bookId + ".dim");
               }
 
+              /** পৃষ্ঠার ছবির স্থায়ী ক্যাশ-ফোল্ডার (বই বন্ধ করে আবার খুললেও সঙ্গে সঙ্গে দেখানোর জন্য, PageCache দেখুন)। */
+              File pageDir(String bookId) {
+                  File d = new File(new File(ctx.getFilesDir(), "boighor_pg"), bookId);
+                  if (!d.exists()) {
+                      d.mkdirs();
+                  }
+                  return d;
+              }
+
               static String newId() {
                   return Long.toString(System.currentTimeMillis(), 36)
                           + Integer.toString((int) (Math.random() * 1000), 36);
@@ -4540,6 +4610,7 @@ jobs:
               /** চিরতরে মুছে ফেলে: PDF ফাইল, দাগের ফাইল ও মাপের ফাইল তিনটিই যায়। */
               void deleteForever(Book b) {
                   new File(b.file).delete();
+                  PageCache.clear(pageDir(b.id));
                   annFile(b.id).delete();
                   sizeFile(b.id).delete();
                   books.remove(b);
@@ -4550,6 +4621,7 @@ jobs:
                   ArrayList<Book> t = trashList();
                   for (Book b : t) {
                       new File(b.file).delete();
+                      PageCache.clear(pageDir(b.id));
                       annFile(b.id).delete();
                       sizeFile(b.id).delete();
                       books.remove(b);
@@ -4969,6 +5041,12 @@ jobs:
 
               static void input(Activity a, Palette p, int icon, String title, String msg, String hint, int inputType,
                                 String yes, final Consumer<String> onOk) {
+                  input(a, p, icon, title, msg, hint, inputType, yes, null, onOk);
+              }
+
+              /** initial: বাক্স খুললে আগে থেকে বসানো লেখা (নাম বদলানোর সময় পুরোনো নাম)। */
+              static void input(Activity a, Palette p, int icon, String title, String msg, String hint, int inputType,
+                                String yes, String initial, final Consumer<String> onOk) {
                   Shell sh = shell(a, p, icon, p.text, title);
                   if (msg != null) {
                       TextView m = txt(a, msg, 14, p.muted, false);
@@ -4978,6 +5056,10 @@ jobs:
                   final EditText et = new EditText(a);
                   et.setInputType(inputType);
                   et.setHint(hint);
+                  if (initial != null) {
+                      et.setText(initial);
+                      et.setSelection(et.getText().length());
+                  }
                   et.setTextSize(16);
                   et.setTextColor(p.text);
                   et.setHintTextColor(p.muted);
@@ -5142,17 +5224,17 @@ jobs:
           import android.graphics.Path;
           import android.graphics.RectF;
           import android.view.View;
-          import android.view.animation.LinearInterpolator;
+          import android.view.animation.AccelerateDecelerateInterpolator;
 
           /**
            * অ্যাপ শুরুর ছোট্ট স্প্ল্যাশ: পর্দার মাঝখানে মাঝারি মাপের একটি বই, প্রচ্ছদ ও পাতা উল্টে খুলে যায়,
-           * তারপর স্প্ল্যাশ মিলিয়ে গিয়ে অ্যাপ দেখা যায়। পুরোটা এক সেকেন্ডেরও কম।
+           * তারপর স্প্ল্যাশ মিলিয়ে গিয়ে অ্যাপ দেখা যায়। পুরোটা দেড় সেকেন্ডের কম (বই খোলা ১.১৫ + মিলিয়ে যাওয়া ০.২৬ সেকেন্ড)।
            *
            * বদলানোর মতো সংখ্যা: নিচের DURATION (মিলিসেকেন্ড), BOOK_FRACTION (বইয়ের মাপ), রংগুলো।
            */
           final class SplashView extends View {
-              private static final long DURATION = 950;          // বই খোলার সময় (ms)
-              private static final long FADE = 170;              // শেষে মিলিয়ে যাওয়ার সময় (ms)
+              private static final long DURATION = 1150;          // বই খোলার সময় (ms)
+              private static final long FADE = 260;              // শেষে মিলিয়ে যাওয়ার সময় (ms)
               private static final float BOOK_FRACTION = 0.40f;  // একটি পাতার প্রস্থ = পর্দার প্রস্থের এতটুকু (মাঝারি)
 
               private static final int COVER = 0xFF1F7A5C;
@@ -5182,7 +5264,7 @@ jobs:
               void play(final Runnable end) {
                   ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
                   a.setDuration(DURATION);
-                  a.setInterpolator(new LinearInterpolator());
+                  a.setInterpolator(v -> 0.45f * v + 0.55f * (v * v * (3f - 2f * v)));   // নরম শুরু, নরম শেষ
                   a.addUpdateListener(x -> {
                       t = (Float) x.getAnimatedValue();
                       invalidate();
@@ -5190,7 +5272,7 @@ jobs:
                   a.addListener(new AnimatorListenerAdapter() {
                       @Override
                       public void onAnimationEnd(Animator animation) {
-                          animate().alpha(0f).setDuration(FADE).withEndAction(end).start();
+                          animate().alpha(0f).setDuration(FADE).setInterpolator(new AccelerateDecelerateInterpolator()).withEndAction(end).start();
                       }
                   });
                   a.start();
@@ -5215,7 +5297,7 @@ jobs:
                   float cx = w / 2f;
                   float cy = h / 2f - h * 0.02f;
 
-                  float appear = seg(t, 0f, 0.16f);
+                  float appear = seg(t, 0f, 0.20f);
                   float thC = (float) Math.PI * seg(t, 0.16f, 0.58f);   // প্রচ্ছদ
                   float th1 = (float) Math.PI * seg(t, 0.30f, 0.72f);   // প্রথম পাতা
                   float th2 = (float) Math.PI * seg(t, 0.44f, 0.86f);   // দ্বিতীয় পাতা
@@ -5369,6 +5451,103 @@ jobs:
                       i++;
                   }
                   p.setStrokeCap(Paint.Cap.BUTT);
+              }
+          }
+          BOIGHOR_EOF
+          cat > app/src/main/java/com/boighor/app/PageCache.java <<'BOIGHOR_EOF'
+          package com.boighor.app;
+
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.util.LruCache;
+
+          import java.io.BufferedOutputStream;
+          import java.io.File;
+          import java.io.FileOutputStream;
+
+          /**
+           * পৃষ্ঠার ছবির স্থায়ী ক্যাশ — বই দ্রুত দেখানোর জন্য।
+           *
+           * দুই স্তর:
+           *   ১) মেমরি-ক্যাশ (সব বইয়ের জন্য একটাই, অ্যাপ চলা পর্যন্ত থাকে) — বই বন্ধ করে আবার খুললেও আগে দেখা পাতা সঙ্গে সঙ্গে আসে।
+           *   ২) ডিস্ক-ক্যাশ (অ্যাপের ফাইল-ফোল্ডারে, অ্যাপ বন্ধ করলেও থাকে) — একটি পাতা একবার আঁকা হলে চিরকালের জন্য ছবি হয়ে সেভ থাকে।
+           * বই চিরতরে মুছলে এর ক্যাশও মোছে (Store দেখুন)।
+           */
+          final class PageCache {
+              private static LruCache<String, Bitmap> mem;
+
+              private PageCache() {
+              }
+
+              static synchronized LruCache<String, Bitmap> mem() {
+                  if (mem == null) {
+                      long max = Math.max(Runtime.getRuntime().maxMemory() / 5, 32L * 1024L * 1024L);
+                      mem = new LruCache<String, Bitmap>((int) Math.min(Integer.MAX_VALUE, max)) {
+                          @Override
+                          protected int sizeOf(String key, Bitmap value) {
+                              return value.getByteCount();
+                          }
+                      };
+                  }
+                  return mem;
+              }
+
+              static File file(File dir, int width, int page) {
+                  return new File(dir, width + "_" + page + ".jpg");
+              }
+
+              /** সেভ করা পাতা পড়ে; না থাকলে বা নষ্ট হলে null। */
+              static Bitmap readDisk(File f) {
+                  if (f == null || !f.exists()) {
+                      return null;
+                  }
+                  try {
+                      BitmapFactory.Options o = new BitmapFactory.Options();
+                      o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                      return BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+                  } catch (Throwable e) {
+                      return null;
+                  }
+              }
+
+              /** পাতাটি ডিস্কে রাখে (আগে অস্থায়ী ফাইলে লিখে নাম বদলায়, তাই অর্ধেক ফাইল কখনো থাকে না)। */
+              static void writeDisk(File f, Bitmap b) {
+                  if (f == null || b == null) {
+                      return;
+                  }
+                  File tmp = new File(f.getPath() + ".tmp");
+                  try {
+                      File parent = f.getParentFile();
+                      if (parent != null && !parent.exists()) {
+                          parent.mkdirs();
+                      }
+                      try (BufferedOutputStream o = new BufferedOutputStream(new FileOutputStream(tmp))) {
+                          if (!b.compress(Bitmap.CompressFormat.JPEG, 92, o)) {
+                              throw new IllegalStateException("compress failed");
+                          }
+                      }
+                  } catch (Throwable e) {
+                      tmp.delete();
+                      return;
+                  }
+                  f.delete();
+                  if (!tmp.renameTo(f)) {
+                      tmp.delete();
+                  }
+              }
+
+              /** একটি বইয়ের সব সেভ করা পাতা মোছে। */
+              static void clear(File dir) {
+                  if (dir == null) {
+                      return;
+                  }
+                  File[] files = dir.listFiles();
+                  if (files != null) {
+                      for (File f : files) {
+                          f.delete();
+                      }
+                  }
+                  dir.delete();
               }
           }
           BOIGHOR_EOF
