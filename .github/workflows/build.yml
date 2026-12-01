@@ -36,8 +36,8 @@ jobs:
                   applicationId 'com.boighor.app'
                   minSdk 26
                   targetSdk 34
-                  versionCode 8
-                  versionName '8.0'
+                  versionCode 9
+                  versionName '9.0'
               }
 
               // স্থায়ী সই-চাবি: এতে পরের আপডেটগুলো পুরোনো অ্যাপের ওপরেই ইনস্টল হবে, বই মুছবে না
@@ -1061,7 +1061,7 @@ jobs:
                   super.onCreate(savedInstanceState);
                   pal = Palette.load(this);
                   bnAtStart = Lang.bn;
-                  pal.applyWindow(this);
+                  pal.applyWindow(this, pal.homeBg);
                   store = Store.get(this);
                   if (!busy) {
                       store.cleanup();
@@ -1069,7 +1069,7 @@ jobs:
                   start();
                   // অ্যাপ শুরুর ছোট্ট স্প্ল্যাশ: বইয়ের পাতা উল্টে অ্যাপ খোলে (থিম বদলে recreate হলে আর চলে না)
                   if (savedInstanceState == null && homeBuilt) {
-                      final SplashView splash = new SplashView(this, pal.bg);
+                      final SplashView splash = new SplashView(this, pal.homeBg);
                       addContentView(splash, new ViewGroup.LayoutParams(MATCH, MATCH));
                       splash.play(() -> {
                           ViewGroup parent = (ViewGroup) splash.getParent();
@@ -1130,7 +1130,7 @@ jobs:
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
                   root.setGravity(Gravity.CENTER_VERTICAL);
-                  root.setBackgroundColor(pal.bg);
+                  root.setBackgroundColor(pal.homeBg);
                   root.setFitsSystemWindows(true);
                   root.setPadding(dp(28), dp(24), dp(28), dp(24));
                   root.addView(Palette.tv(this, Lang.t("A few permissions are needed", "কয়েকটি অনুমতি দরকার"), 24, pal.text, true));
@@ -1176,7 +1176,7 @@ jobs:
               private View buildRoot() {
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
-                  root.setBackgroundColor(pal.bg);
+                  root.setBackgroundColor(pal.homeBg);
                   root.setFitsSystemWindows(true);
 
                   // ওপরের লাইন: নাম (দুবার ট্যাপে সেটিংস) | ＋ বোতাম
@@ -1240,6 +1240,7 @@ jobs:
                   LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WRAP, dp(40));
                   lp.rightMargin = dp(8);
                   t.setLayoutParams(lp);
+                  t.setTag(cat.id);
                   t.setOnClickListener(v -> select(cat.id));
                   t.setOnLongClickListener(v -> {
                       confirmDeleteCat(cat);
@@ -1249,10 +1250,14 @@ jobs:
               }
 
               private void select(String id) {
+                  boolean changed = !id.equals(sel);
                   sel = id;
                   getSharedPreferences("boighor_ui", MODE_PRIVATE).edit().putString("sel", sel).apply();
                   renderChips();
                   renderBooks();
+                  if (changed) {
+                      Ui.fadeIn(listBox);   // বিভাগ বদলালে তালিকা নরমভাবে ভেসে ওঠে
+                  }
               }
 
               private void renderBooks() {
@@ -1260,7 +1265,8 @@ jobs:
                   ArrayList<Store.Book> shown = store.inCat(sel);
                   for (final Store.Book b : shown) {
                       FrameLayout row = new FrameLayout(this);
-                      row.setBackground(pal.box(this, pal.card, pal.line, 14));
+                      row.setBackground(pal.bookBox(this, 14));   // হালকা থিমে দুই রঙের, গাঢ় থিমে আগের মতো
+                      row.setTag(b.id);                           // অ্যানিমেশনে সারিটি খুঁজে পেতে
                       TextView t = Palette.tv(this, b.title, 16, pal.text, true);
                       t.setPadding(dp(16), dp(16), dp(16), dp(16));
                       row.addView(t, new FrameLayout.LayoutParams(MATCH, WRAP));
@@ -1286,6 +1292,17 @@ jobs:
                   }
               }
 
+              /** এই বইয়ের সারিটি খুঁজে দেয় (সরে যাওয়ার অ্যানিমেশনের জন্য)। */
+              private View findRow(Store.Book b) {
+                  for (int i = 0; i < listBox.getChildCount(); i++) {
+                      View v = listBox.getChildAt(i);
+                      if (b.id.equals(v.getTag())) {
+                          return v;
+                      }
+                  }
+                  return null;
+              }
+
               private void openBook(Store.Book b) {
                   Intent i = new Intent(this, ReaderActivity.class);
                   i.putExtra("id", b.id);
@@ -1302,7 +1319,7 @@ jobs:
                           new String[]{
                                   Lang.t("New category", "নতুন বিভাগ"),
                                   addLabel,
-                                  Lang.t("Download online", "অনলাইন থেকে ডাউনলোড")},
+                                  Lang.t("Download from internet", "ইন্টারনেট থেকে ডাউনলোড")},
                           new int[]{IconView.FOLDER, IconView.BOOK, IconView.DOWNLOAD},
                           which -> {
                               if (which == 0) {
@@ -1347,9 +1364,11 @@ jobs:
                                           Lang.t("“" + b.title + "” will go to Trash first. You can restore it or delete it forever from Settings.",
                                                   "“" + b.title + "” আগে ট্র্যাশে যাবে। সেটিংস থেকে ট্র্যাশ দেখে ফিরিয়ে আনা বা চিরতরে মুছে ফেলা যাবে।"),
                                           Lang.t("Move to Trash", "ট্র্যাশে পাঠান"), Lang.t("Cancel", "থাক"), true, () -> {
-                                              store.trash(b);
-                                              renderBooks();
-                                              Ui.toast(this, pal, Lang.t("Moved to Trash", "ট্র্যাশে পাঠানো হয়েছে"));
+                                              Ui.slideOut(findRow(b), () -> {
+                                                  store.trash(b);
+                                                  renderBooks();
+                                                  Ui.toast(this, pal, Lang.t("Moved to Trash", "ট্র্যাশে পাঠানো হয়েছে"));
+                                              });
                                           });
                               }
                           });
@@ -1382,9 +1401,11 @@ jobs:
                       names[i] = others.get(i).name;
                   }
                   Ui.choose(this, pal, IconView.FOLDER, Lang.t("Move to which category?", "কোন বিভাগে নেবেন?"), names, null, idx -> {
-                      b.cat = others.get(idx).id;
-                      store.save();
-                      renderBooks();
+                      Ui.slideOut(findRow(b), () -> {
+                          b.cat = others.get(idx).id;
+                          store.save();
+                          renderBooks();
+                      });
                   });
               }
 
@@ -1393,10 +1414,24 @@ jobs:
                           Lang.t("The category “" + c.name + "” will be deleted and all its books will go to Trash.",
                                   "“" + c.name + "” বিভাগ মুছে যাবে আর এর সব বই ট্র্যাশে যাবে।"),
                           Lang.t("Delete", "মুছুন"), Lang.t("Cancel", "থাক"), true, () -> {
-                              store.removeCat(c);
-                              ensureSel();
-                              renderChips();
-                              renderBooks();
+                              final Runnable apply = () -> {
+                                  store.removeCat(c);
+                                  ensureSel();
+                                  renderChips();
+                                  renderBooks();
+                                  Ui.fadeIn(listBox);
+                              };
+                              View chipView = null;
+                              for (int i = 0; i < chips.getChildCount(); i++) {
+                                  if (c.id.equals(chips.getChildAt(i).getTag())) {
+                                      chipView = chips.getChildAt(i);
+                                  }
+                              }
+                              if (chipView == null) {
+                                  apply.run();
+                              } else {
+                                  Ui.shrinkOut(chipView, apply);   // বিভাগের বোতাম ছোট হয়ে মিলিয়ে যায়
+                              }
                           });
               }
 
@@ -1732,6 +1767,7 @@ jobs:
           final class Palette {
               final boolean dark;
               final int bg, card, line, text, muted, accent, onAccent;
+              final int homeBg, bookTop, bookBottom, bookLine;   // হোম পেজের পেছন ও বইয়ের সারির রং
 
               Palette(boolean dark) {
                   this.dark = dark;
@@ -1743,6 +1779,10 @@ jobs:
                       muted = 0xFF9EA3AB;
                       accent = 0xFF3A3A40;      // গাঢ় থিমে সবুজ নয়, ধূসর
                       onAccent = 0xFFF2F3F5;
+                      homeBg = bg;          // গাঢ় থিমে হোম পেজ আগের মতোই
+                      bookTop = card;
+                      bookBottom = card;
+                      bookLine = line;
                   } else {
                       bg = 0xFFF6F6F4;
                       card = 0xFFFFFFFF;
@@ -1751,6 +1791,10 @@ jobs:
                       muted = 0xFF6B6F76;
                       accent = 0xFF1F7A5C;
                       onAccent = 0xFFFFFFFF;
+                      homeBg = 0xFFFFFFFF;       // হালকা থিমে হোম পেজের পেছন সাদা
+                      bookTop = 0xFFF6F6F4;      // আগের পেছনের রং এখন বইয়ের ওপরের অংশে
+                      bookBottom = 0xFFE6E6DF;   // নিচের অংশ একটু গাঢ়, যাতে সাদা পেছন থেকে বই আলাদা বোঝা যায়
+                      bookLine = 0xFFD8D8D0;
                   }
               }
 
@@ -1783,11 +1827,24 @@ jobs:
                   return g;
               }
 
+              /** বইয়ের সারির পেছন: ওপর থেকে নিচে দুই রঙের নরম গ্র্যাডিয়েন্ট (গাঢ় থিমে আগের মতোই এক রং)। */
+              GradientDrawable bookBox(Context c, int radiusDp) {
+                  GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{bookTop, bookBottom});
+                  g.setCornerRadius(dp(c, radiusDp));
+                  g.setStroke(dp(c, 1), bookLine);
+                  return g;
+              }
+
               /** স্ট্যাটাস বার, নেভিগেশন বার ও জানালার পেছনের রং থিমের সঙ্গে মেলায়। */
               void applyWindow(Activity a) {
-                  a.getWindow().setStatusBarColor(bg);
-                  a.getWindow().setNavigationBarColor(bg);
-                  a.getWindow().setBackgroundDrawable(new ColorDrawable(bg));   // থিম বদলালে ঝলক না লাগে
+                  applyWindow(a, bg);
+              }
+
+              /** একই কাজ, তবে পেছনের রং নিজে বেছে দেওয়া যায় (হোম পেজ হালকা থিমে সাদা)। */
+              void applyWindow(Activity a, int color) {
+                  a.getWindow().setStatusBarColor(color);
+                  a.getWindow().setNavigationBarColor(color);
+                  a.getWindow().setBackgroundDrawable(new ColorDrawable(color));   // থিম বদলালে ঝলক না লাগে
                   int flags = 0;
                   if (!dark) {
                       flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
@@ -4326,19 +4383,21 @@ jobs:
 
                   LinearLayout btns = new LinearLayout(this);
                   TextView back = Ui.button(this, pal, Lang.t("Restore", "ফিরিয়ে আনুন"), 1);
-                  back.setOnClickListener(v -> {
+                  back.setOnClickListener(v -> Ui.slideOut(card, () -> {
                       store.restore(b);
                       showTrash();
                       Ui.toast(this, pal, Lang.t("Book restored", "বইটি ফিরিয়ে আনা হয়েছে"));
-                  });
+                  }));
                   TextView del = Ui.button(this, pal, Lang.t("Delete forever", "চিরতরে মুছুন"), 2);
                   del.setOnClickListener(v -> Ui.confirm(this, pal, IconView.BOOK, Lang.t("Delete forever?", "চিরতরে মুছবেন?"),
                           Lang.t("“" + b.title + "” cannot be restored. All its drawings will be deleted too.",
                                   "“" + b.title + "” আর ফেরানো যাবে না। এর সব দাগও মুছে যাবে।"),
                           Lang.t("Delete forever", "চিরতরে মুছুন"), Lang.t("Cancel", "থাক"), true, () -> {
-                              store.deleteForever(b);
-                              showTrash();
-                              Ui.toast(this, pal, Lang.t("Deleted forever", "চিরতরে মুছে ফেলা হয়েছে"));
+                              Ui.slideOut(card, () -> {
+                                  store.deleteForever(b);
+                                  showTrash();
+                                  Ui.toast(this, pal, Lang.t("Deleted forever", "চিরতরে মুছে ফেলা হয়েছে"));
+                              });
                           }));
                   LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, WRAP, 1f);
                   l1.rightMargin = dp(6);
@@ -4807,6 +4866,9 @@ jobs:
           cat > app/src/main/java/com/boighor/app/Ui.java <<'BOIGHOR_EOF'
           package com.boighor.app;
 
+          import android.animation.Animator;
+          import android.animation.AnimatorListenerAdapter;
+          import android.animation.ValueAnimator;
           import android.app.Activity;
           import android.app.Dialog;
           import android.content.Context;
@@ -5243,6 +5305,68 @@ jobs:
                   d.show();
                   return new Prog(d, m, pc, bar);
               }
+
+              // =====================================================================
+              // ছোট ছোট অ্যানিমেশন: সারি সরে যাওয়া, তালিকা ভেসে ওঠা, বোতাম ছোট হয়ে মেলানো
+              // =====================================================================
+
+              /** একটি সারি ডান দিকে সরে মিলিয়ে যায়, তারপর তার জায়গাটা নরমভাবে গুটিয়ে যায়; শেষে after চলে। */
+              static void slideOut(final View row, final Runnable after) {
+                  if (row == null || row.getParent() == null
+                          || !(row.getLayoutParams() instanceof ViewGroup.MarginLayoutParams)) {
+                      after.run();
+                      return;
+                  }
+                  lock(row);
+                  row.animate().alpha(0f).translationX(dp(row.getContext(), 56)).setDuration(190)
+                          .withEndAction(() -> {
+                              final ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) row.getLayoutParams();
+                              final int h0 = Math.max(1, row.getHeight());
+                              final int m0 = lp.bottomMargin;
+                              ValueAnimator va = ValueAnimator.ofFloat(1f, 0f);
+                              va.setDuration(170);
+                              va.addUpdateListener(x -> {
+                                  float f = (Float) x.getAnimatedValue();
+                                  lp.height = Math.round(h0 * f);
+                                  lp.bottomMargin = Math.round(m0 * f);
+                                  row.setLayoutParams(lp);
+                              });
+                              va.addListener(new AnimatorListenerAdapter() {
+                                  @Override
+                                  public void onAnimationEnd(Animator animation) {
+                                      after.run();
+                                  }
+                              });
+                              va.start();
+                          }).start();
+              }
+
+              /** একটি বোতাম ছোট হয়ে মিলিয়ে যায়; শেষে after চলে। */
+              static void shrinkOut(View v, Runnable after) {
+                  lock(v);
+                  v.animate().alpha(0f).scaleX(0.6f).scaleY(0.6f).setDuration(160).withEndAction(after).start();
+              }
+
+              /** তালিকা একটু নিচ থেকে উঠে নরমভাবে ভেসে ওঠে। */
+              static void fadeIn(View v) {
+                  v.animate().cancel();
+                  v.setAlpha(0f);
+                  v.setTranslationY(dp(v.getContext(), 12));
+                  v.animate().alpha(1f).translationY(0f).setDuration(220).start();
+              }
+
+              /** অ্যানিমেশন চলার সময় দ্বিতীয়বার চাপ যেন কাজ না করে। */
+              private static void lock(View v) {
+                  v.setEnabled(false);
+                  v.setClickable(false);
+                  v.setLongClickable(false);
+                  if (v instanceof ViewGroup) {
+                      ViewGroup g = (ViewGroup) v;
+                      for (int i = 0; i < g.getChildCount(); i++) {
+                          lock(g.getChildAt(i));
+                      }
+                  }
+              }
           }
           BOIGHOR_EOF
           cat > app/src/main/java/com/boighor/app/SplashView.java <<'BOIGHOR_EOF'
@@ -5456,9 +5580,6 @@ jobs:
                   p.setStrokeJoin(Paint.Join.ROUND);
                   c.drawPath(path, p);
                   c.drawLine(mx, my - r * 0.3f, mx, my + r * 0.6f, p);
-                  // নিচে ছোট সোনালি দাগ
-                  c.drawLine(w * 0.32f, h * 0.76f, w * 0.68f, h * 0.76f, p);
-                  c.drawLine(w * 0.40f, h * 0.81f, w * 0.60f, h * 0.81f, p);
               }
 
               /** প্রচ্ছদের ভেতরের দিক: হালকা সবুজ-সাদা। */
@@ -5476,9 +5597,9 @@ jobs:
 
               // =====================================================================
               // গোপন লেখা: প্রতিটি পাতায় মোর্স কোডে "SINTHIYA"
-              // প্রতিটি পাতায় দুটি সারি: ওপরের সারি = S I N T, নিচের সারি = H I Y A (বাঁ থেকে ডানে পড়তে হয়)।
+              // প্রতিটি পাতার সব সারিতেই শুধু এই নামের কোড: জোড় সারিতে S I N T, বিজোড় সারিতে H I Y A (বাঁ থেকে ডানে), এভাবে বারবার।
               // বিন্দু (.) = ১ একক দাগ, ড্যাশ (-) = ৩ একক দাগ, একই অক্ষরের দাগের মাঝে ১ একক ফাঁক, অক্ষরের মাঝে ৩ একক ফাঁক।
-              // বাকি সারিগুলোতে এলোমেলো একই ধাঁচের দাগ, তাই পুরো পাতাটাকে সাধারণ লেখার মতো লাগে।
+              // আর কোনো লেখা বা এলোমেলো দাগ নেই, তাই স্ক্রিনশট decode করলে শুধুই SINTHIYA পাওয়া যায়।
               // =====================================================================
               private static final String[] MORSE = {"... .. -. -", ".... .. -.-- .-"};
               private static final int[][] SECRET = {layout(MORSE[0]), layout(MORSE[1])};
@@ -5521,24 +5642,6 @@ jobs:
                   }
               }
 
-              /** সাধারণ সারি: গোপন সারির মতোই এলোমেলো বিন্দু-ড্যাশ (seed একই হলে সবসময় একই নকশা)। */
-              private void fillerRow(Canvas c, float left, float y, float u, float width, int seed) {
-                  int s = seed * 7919 + 17;
-                  float units = width / u;
-                  float pos = 0f;
-                  while (true) {
-                      s = s * 1103515245 + 12345;
-                      float len = ((s >>> 16) & 0x7fff) % 100 < 55 ? 1f : 3f;
-                      if (pos + len > units) {
-                          break;
-                      }
-                      mark(c, left, y, u, pos, len);
-                      s = s * 1103515245 + 12345;
-                      int g = ((s >>> 16) & 0x7fff) % 100;
-                      pos += len + (g < 60 ? 1f : (g < 90 ? 3f : 7f));
-                  }
-              }
-
               /** পাতা: হালকা ক্রিম রং আর লেখার সারির মতো ধূসর দাগ। face = কোন পাতা (০ থেকে ৪), গোপন সারির জায়গা বদলাতে। */
               private void drawPageFace(Canvas c, float w, float h, boolean rounded, int face) {
                   p.setStyle(Paint.Style.FILL);
@@ -5552,18 +5655,10 @@ jobs:
 
                   float left = w * 0.14f;
                   float u = w * 0.72f / ROW_UNITS;
-                  int rowA = 1 + face % 3;   // ওপরের গোপন সারি (১–৩ নম্বর)
-                  int rowB = 5 + face % 3;   // নিচের গোপন সারি (৫–৭ নম্বর); ছোট সারি ৪ ও ৯ কখনো গোপন হয় না
                   float y = h * 0.14f;
                   int i = 0;
                   while (y < h * 0.88f) {
-                      if (i == rowA) {
-                          secretRow(c, SECRET[0], left, y, u);
-                      } else if (i == rowB) {
-                          secretRow(c, SECRET[1], left, y, u);
-                      } else {
-                          fillerRow(c, left, y, u, (i % 5 == 4) ? w * 0.41f : w * 0.72f, face * 31 + i);
-                      }
+                      secretRow(c, SECRET[i % 2], left, y, u);   // প্রতিটি সারিতে শুধুই নামের কোড
                       y += h * 0.075f;
                       i++;
                   }
@@ -5814,7 +5909,7 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <color name="ic_bg">#1F7A5C</color>
-              <color name="win_bg">#F6F6F4</color>
+              <color name="win_bg">#FFFFFF</color>
           </resources>
           BOIGHOR_EOF
           cat > app/src/main/res/values/styles.xml <<'BOIGHOR_EOF'
