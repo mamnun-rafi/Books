@@ -36,8 +36,8 @@ jobs:
                   applicationId 'com.boighor.app'
                   minSdk 26
                   targetSdk 34
-                  versionCode 5
-                  versionName '5.0'
+                  versionCode 6
+                  versionName '6.0'
               }
 
               // স্থায়ী সই-চাবি: এতে পরের আপডেটগুলো পুরোনো অ্যাপের ওপরেই ইনস্টল হবে, বই মুছবে না
@@ -138,6 +138,7 @@ jobs:
            */
           final class Annotations {
               static final int PENCIL = 1, PEN = 2, HILITE = 3;   // PENCIL শুধু পুরোনো দাগ দেখানোর জন্য রাখা
+              static final int TEXT = 4, STAMP = 5;               // কিবোর্ডের লেখা ও ⭐ স্টিকার (একটি বিন্দুতে বসে)
 
               // =====================================================================
               // ১) একটি দাগ
@@ -149,7 +150,14 @@ jobs:
                   float width;                 // পৃষ্ঠার প্রস্থের তুলনায়
                   float[] pts = new float[32]; // x, y, x, y ...
                   int n;                       // ব্যবহৃত ফ্লোটের সংখ্যা
+                  String text;                 // TEXT / STAMP-এর লেখা (অন্য দাগে null)
+                  float bw, bh;                // TEXT / STAMP-এর আধা-প্রস্থ ও আধা-উচ্চতা (পৃষ্ঠার প্রস্থের তুলনায়)
                   private Path path;
+
+                  /** লেখা বা স্টিকার কিনা (এগুলো কাটা যায় না, পুরোটাই মোছে/সরে)। */
+                  boolean isLabel() {
+                      return kind == TEXT || kind == STAMP;
+                  }
 
                   void add(float x, float y) {
                       if (n + 2 > pts.length) {
@@ -195,6 +203,9 @@ jobs:
 
                   /** (x, y) বিন্দু এই দাগের r দূরত্বের মধ্যে আছে কিনা। */
                   boolean near(float x, float y, float r) {
+                      if (isLabel()) {
+                          return n >= 2 && Math.abs(x - pts[0]) <= bw + r && Math.abs(y - pts[1]) <= bh + r;
+                      }
                       float r2 = r * r;
                       if (n == 2) {
                           float dx = x - pts[0];
@@ -290,6 +301,9 @@ jobs:
 
                   /** দাগের কোনো অংশ (l,t)-(r,b) আয়তক্ষেত্রের ভেতরে পড়ে কিনা (বক্স সিলেক্টের জন্য)। */
                   boolean touches(float l, float t, float r, float b) {
+                      if (isLabel()) {
+                          return n >= 2 && pts[0] + bw >= l && pts[0] - bw <= r && pts[1] + bh >= t && pts[1] - bh <= b;
+                      }
                       for (int i = 0; i + 1 < n; i += 2) {
                           if (pts[i] >= l && pts[i] <= r && pts[i + 1] >= t && pts[i + 1] <= b) {
                               return true;
@@ -388,6 +402,17 @@ jobs:
                   push(o);
               }
 
+              /** একটানে বসানো অনেকগুলো দাগ (স্টিকার টানলে) একসঙ্গে একটি কাজ হিসেবে গোনা হয়। */
+              void recordAddAll(ArrayList<Stroke> all) {
+                  if (all.isEmpty()) {
+                      return;
+                  }
+                  Op o = new Op();
+                  o.type = OP_ADD;
+                  o.list.addAll(all);
+                  push(o);
+              }
+
               /** পুরো দাগ মোছার হিসাব (বাছা দাগ মোছা, পৃষ্ঠা মোছা)। */
               void recordErase(ArrayList<Stroke> removed) {
                   recordErase(removed, new ArrayList<Stroke>());
@@ -428,7 +453,7 @@ jobs:
                       if (!pieces.remove(s)) {
                           removed.add(s);
                       }
-                      ArrayList<Stroke> parts = s.cut(x, y, reach);
+                      ArrayList<Stroke> parts = s.isLabel() ? new ArrayList<Stroke>() : s.cut(x, y, reach);   // লেখা/স্টিকার পুরোটাই মোছে
                       strokes.addAll(i, parts);   // আঁকার ক্রম ঠিক রাখতে একই জায়গায় বসায়
                       pieces.addAll(parts);
                       any = true;
@@ -493,7 +518,7 @@ jobs:
               // =====================================================================
               void save() {
                   try (DataOutputStream o = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(file)))) {
-                      o.writeInt(1);
+                      o.writeInt(2);
                       o.writeInt(strokes.size());
                       for (Stroke s : strokes) {
                           o.writeInt(s.page);
@@ -504,6 +529,9 @@ jobs:
                           for (int i = 0; i < s.n; i++) {
                               o.writeFloat(s.pts[i]);
                           }
+                          o.writeUTF(s.text == null ? "" : s.text);
+                          o.writeFloat(s.bw);
+                          o.writeFloat(s.bh);
                       }
                   } catch (Exception e) {
                       // সেভ না হলে পরের বার আবার চেষ্টা হবে
@@ -515,7 +543,8 @@ jobs:
                       return;
                   }
                   try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(file)))) {
-                      if (in.readInt() != 1) {
+                      int ver = in.readInt();
+                      if (ver != 1 && ver != 2) {
                           return;
                       }
                       int count = in.readInt();
@@ -531,6 +560,12 @@ jobs:
                               s.pts[i] = in.readFloat();
                           }
                           s.n = n;
+                          if (ver >= 2) {
+                              String t = in.readUTF();
+                              s.text = t.isEmpty() ? null : t;
+                              s.bw = in.readFloat();
+                              s.bh = in.readFloat();
+                          }
                           strokes.add(s);
                       }
                   } catch (Exception e) {
@@ -564,6 +599,8 @@ jobs:
               static final int TRASH = 17, FOLDER = 18, BOOK = 19, CHECK = 20, INFO = 21, WARN = 22;
               // আকার
               static final int LINE = 23, ARROW = 24, RECT = 25, OVAL = 26, TRIANGLE = 27, DOWNLOAD = 28;
+              // লেখা (কিবোর্ড থেকে) ও ⭐ স্টিকার
+              static final int TEXT = 29, STICKER = 30;
 
               private int kind;
               private int color;
@@ -634,7 +671,7 @@ jobs:
                   line(c, x, y, bx + dy * 0.5f, by - dx * 0.5f);
               }
 
-              private void star(Canvas c, float big) {
+              private void starPath(float big) {
                   path.reset();
                   for (int i = 0; i < 10; i++) {
                       double a = -Math.PI / 2 + i * Math.PI / 5;
@@ -648,18 +685,55 @@ jobs:
                       }
                   }
                   path.close();
+              }
+
+              private void star(Canvas c, float big) {
+                  starPath(big);
                   c.drawPath(path, p);
               }
 
+              /** বর্তমান path-টি হালকা রঙে ভরে, তার ওপর রেখা টানে (দুই-স্তরের প্রিমিয়াম ধাঁচ)। */
+              private void duo(Canvas c, int fillAlpha) {
+                  int a = p.getAlpha();
+                  p.setStyle(Paint.Style.FILL);
+                  p.setAlpha(fillAlpha);
+                  c.drawPath(path, p);
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setAlpha(a);
+                  c.drawPath(path, p);
+              }
+
+              private void polyDuo(Canvas c, int fillAlpha, float... v) {
+                  path.reset();
+                  path.moveTo(px(v[0]), py(v[1]));
+                  for (int i = 2; i + 1 < v.length; i += 2) {
+                      path.lineTo(px(v[i]), py(v[i + 1]));
+                  }
+                  path.close();
+                  duo(c, fillAlpha);
+              }
+
+              private void roundDuo(Canvas c, float l, float t, float rr, float b, float rad, int fillAlpha) {
+                  rf.set(px(l), py(t), px(rr), py(b));
+                  path.reset();
+                  path.addRoundRect(rf, rad * r, rad * r, Path.Direction.CW);
+                  duo(c, fillAlpha);
+              }
+
+              /** ইউ-টার্ন তীর (পূর্বাবস্থা)। */
               private void undoShape(Canvas c) {
-                  float big = 1.15f * r;
-                  float oy = cy + r * 0.2f;
-                  rf.set(cx - big, oy - big, cx + big, oy + big);
-                  c.drawArc(rf, 200f, 230f, false, p);
-                  float ax = cx + big * (float) Math.cos(Math.toRadians(200));
-                  float ay = oy + big * (float) Math.sin(Math.toRadians(200));
-                  c.drawLine(ax, ay, ax + r * 0.95f, ay, p);
-                  c.drawLine(ax, ay, ax, ay - r * 0.95f, p);
+                  c.save();
+                  c.translate(0f, -0.22f * r);
+                  rf.set(px(-0.55f), py(-0.3f), px(1.15f), py(1.4f));   // বাঁকের বৃত্ত: কেন্দ্র (০.৩, ০.৫৫), ব্যাসার্ধ ০.৮৫
+                  path.reset();
+                  path.moveTo(px(-1.2f), py(-0.3f));
+                  path.lineTo(px(0.3f), py(-0.3f));
+                  path.arcTo(rf, -90f, 180f);
+                  path.lineTo(px(-0.5f), py(1.4f));
+                  c.drawPath(path, p);
+                  line(c, -1.2f, -0.3f, -0.55f, -0.95f);
+                  line(c, -1.2f, -0.3f, -0.55f, 0.35f);
+                  c.restore();
               }
 
               // ------------------------------------------------------------ আঁকা
@@ -692,48 +766,77 @@ jobs:
                           line(c, -0.5f, 0f, 0.5f, 1f);
                           break;
 
-                      case PENCIL:   // কলম
-                          p.setStrokeWidth(s * 0.12f);
-                          line(c, 1.0f, -1.0f, -0.6f, 0.6f);
-                          p.setStrokeWidth(s * 0.07f);
-                          line(c, -0.6f, 0.6f, -1.1f, 1.1f);
-                          line(c, -1.2f, 1.45f, 0.4f, 1.45f);
-                          break;
-
-                      case HIGHLIGHTER:   // হাইলাইটার
-                          p.setStrokeWidth(s * 0.15f);
-                          line(c, 0.95f, -0.95f, -0.25f, 0.25f);
-                          p.setStrokeWidth(s * 0.08f);
-                          line(c, -0.25f, 0.25f, -0.75f, 0.75f);
-                          p.setAlpha(110);
-                          p.setStrokeWidth(s * 0.09f);
-                          line(c, -1.3f, 1.35f, 0.7f, 1.35f);
-                          break;
-
-                      case ERASER:   // ইরেজার
+                      case PENCIL: {   // কলম
                           c.save();
-                          c.rotate(-40f, cx, cy);
-                          rf.set(px(-1.35f), py(-0.8f), px(1.35f), py(0.8f));
-                          c.drawRoundRect(rf, r * 0.3f, r * 0.3f, p);
-                          line(c, 0.25f, -0.8f, 0.25f, 0.8f);
+                          c.rotate(45f, cx, cy);
+                          roundDuo(c, -0.55f, -1.9f, 0.55f, 0.95f, 0.2f, 40);
+                          line(c, -0.55f, -1.25f, 0.55f, -1.25f);
+                          polyDuo(c, 150, -0.55f, 0.95f, 0f, 1.95f, 0.55f, 0.95f);
                           c.restore();
                           break;
+                      }
 
-                      case SELECT:   // বক্স সিলেক্ট (ড্যাশ-দেওয়া আয়তক্ষেত্র)
-                          p.setPathEffect(new DashPathEffect(new float[]{r * 0.5f, r * 0.35f}, 0f));
+                      case HIGHLIGHTER: {   // হাইলাইটার
+                          c.save();
+                          c.rotate(45f, cx, cy);
+                          roundDuo(c, -0.7f, -1.9f, 0.7f, 0.05f, 0.25f, 40);
+                          polyDuo(c, 110, -0.7f, 0.05f, 0.7f, 0.05f, 0.42f, 0.95f, -0.42f, 0.95f);
+                          roundDuo(c, -0.24f, 0.95f, 0.24f, 1.5f, 0.1f, 160);
+                          c.restore();
+                          p.setColor(0xFFFFC83D);
+                          p.setAlpha(230);
+                          p.setStrokeWidth(s * 0.1f);
+                          line(c, -1.55f, 1.7f, 0.15f, 1.7f);
+                          break;
+                      }
+
+                      case ERASER: {   // ইরেজার (রাবার)
+                          c.save();
+                          c.rotate(-40f, cx, cy);
+                          rf.set(px(-1.4f), py(-0.8f), px(1.4f), py(0.8f));
+                          path.reset();
+                          path.addRoundRect(rf, r * 0.35f, r * 0.35f, Path.Direction.CW);
+                          c.save();
+                          c.clipRect(px(-0.15f), py(-1.2f), px(1.6f), py(1.2f));
+                          int a0 = p.getAlpha();
+                          p.setStyle(Paint.Style.FILL);
+                          p.setAlpha(130);
+                          c.drawPath(path, p);
+                          p.setStyle(Paint.Style.STROKE);
+                          p.setAlpha(a0);
+                          c.restore();
+                          c.drawPath(path, p);
+                          line(c, -0.15f, -0.8f, -0.15f, 0.8f);
+                          c.restore();
+                          break;
+                      }
+
+                      case SELECT: {   // বক্স সিলেক্ট (ড্যাশ-দেওয়া বক্স ও কোণার বিন্দু)
+                          p.setStrokeWidth(s * 0.06f);
+                          p.setPathEffect(new DashPathEffect(new float[]{r * 0.5f, r * 0.4f}, 0f));
                           rf.set(px(-1.3f), py(-1.0f), px(1.3f), py(1.0f));
-                          c.drawRect(rf, p);
+                          c.drawRoundRect(rf, r * 0.15f, r * 0.15f, p);
                           p.setPathEffect(null);
+                          dot(c, -1.3f, -1.0f, 0.2f);
+                          dot(c, 1.3f, -1.0f, 0.2f);
+                          dot(c, -1.3f, 1.0f, 0.2f);
+                          dot(c, 1.3f, 1.0f, 0.2f);
                           break;
+                      }
 
-                      case HAND:   // হাত / সরানো (চার দিকের তীর)
-                          line(c, -1.3f, 0f, 1.3f, 0f);
-                          line(c, 0f, -1.3f, 0f, 1.3f);
-                          head(c, 1.3f, 0f, 1f, 0f);
-                          head(c, -1.3f, 0f, -1f, 0f);
-                          head(c, 0f, -1.3f, 0f, -1f);
-                          head(c, 0f, 1.3f, 0f, 1f);
+                      case HAND: {   // হাত / সরানো (চার দিকের তীর, মাঝে বিন্দু)
+                          p.setStrokeWidth(s * 0.065f);
+                          line(c, -1.35f, 0f, -0.3f, 0f);
+                          line(c, 0.3f, 0f, 1.35f, 0f);
+                          line(c, 0f, -1.35f, 0f, -0.3f);
+                          line(c, 0f, 0.3f, 0f, 1.35f);
+                          head(c, 1.35f, 0f, 1f, 0f);
+                          head(c, -1.35f, 0f, -1f, 0f);
+                          head(c, 0f, -1.35f, 0f, -1f);
+                          head(c, 0f, 1.35f, 0f, 1f);
+                          dot(c, 0f, 0f, 0.22f);
                           break;
+                      }
 
                       case STAR:
                           star(c, 1.5f);
@@ -750,21 +853,25 @@ jobs:
                           c.restore();
                           break;
 
-                      case TRASH:
-                          line(c, -1.3f, -0.7f, 1.3f, -0.7f);
-                          poly(c, false, -0.45f, -0.7f, -0.45f, -1.15f, 0.45f, -1.15f, 0.45f, -0.7f);
-                          poly(c, false, -0.95f, -0.4f, -0.75f, 1.3f, 0.75f, 1.3f, 0.95f, -0.4f);
-                          line(c, 0f, -0.05f, 0f, 0.9f);
+                      case TRASH: {
+                          polyDuo(c, 45, -1.0f, -0.4f, -0.8f, 1.4f, 0.8f, 1.4f, 1.0f, -0.4f);
+                          line(c, -1.4f, -0.75f, 1.4f, -0.75f);
+                          poly(c, false, -0.5f, -0.75f, -0.5f, -1.25f, 0.5f, -1.25f, 0.5f, -0.75f);
+                          line(c, -0.35f, 0.05f, -0.35f, 0.9f);
+                          line(c, 0.35f, 0.05f, 0.35f, 0.9f);
                           break;
+                      }
 
                       case FOLDER:
-                          poly(c, true, -1.35f, -0.95f, -0.3f, -0.95f, 0.1f, -0.5f, 1.35f, -0.5f, 1.35f, 1.1f, -1.35f, 1.1f);
+                          polyDuo(c, 55, -1.4f, -0.95f, -0.35f, -0.95f, 0.1f, -0.45f, 1.4f, -0.45f, 1.4f, 1.1f, -1.4f, 1.1f);
+                          line(c, -1.4f, -0.1f, 1.4f, -0.1f);
                           break;
 
                       case BOOK:
-                          poly(c, false, 0f, -0.7f, -1.35f, -1.0f, -1.35f, 0.95f, 0f, 1.2f);
-                          poly(c, false, 0f, -0.7f, 1.35f, -1.0f, 1.35f, 0.95f, 0f, 1.2f);
-                          line(c, 0f, -0.7f, 0f, 1.2f);
+                          polyDuo(c, 55, 0f, -0.7f, -1.4f, -1.0f, -1.4f, 0.95f, 0f, 1.25f);
+                          polyDuo(c, 55, 0f, -0.7f, 1.4f, -1.0f, 1.4f, 0.95f, 0f, 1.25f);
+                          line(c, -0.85f, -0.15f, -0.4f, -0.05f);
+                          line(c, 0.85f, -0.15f, 0.4f, -0.05f);
                           break;
 
                       case CHECK:
@@ -791,13 +898,14 @@ jobs:
                           break;
 
                       case RECT:
-                          rf.set(px(-1.25f), py(-0.9f), px(1.25f), py(0.9f));
-                          c.drawRoundRect(rf, r * 0.2f, r * 0.2f, p);
+                          roundDuo(c, -1.25f, -0.9f, 1.25f, 0.9f, 0.2f, 35);
                           break;
 
                       case OVAL:
                           rf.set(px(-1.3f), py(-0.95f), px(1.3f), py(0.95f));
-                          c.drawOval(rf, p);
+                          path.reset();
+                          path.addOval(rf, Path.Direction.CW);
+                          duo(c, 35);
                           break;
 
                       case TRIANGLE:
@@ -809,6 +917,26 @@ jobs:
                           poly(c, false, -0.7f, -0.05f, 0f, 0.7f, 0.7f, -0.05f);
                           line(c, -1.2f, 1.3f, 1.2f, 1.3f);
                           break;
+
+                      case TEXT:   // লেখা: বড় "T"
+                          line(c, -1.2f, -1.05f, 1.2f, -1.05f);
+                          line(c, -1.2f, -1.05f, -1.2f, -0.45f);
+                          line(c, 1.2f, -1.05f, 1.2f, -0.45f);
+                          line(c, 0f, -1.05f, 0f, 1.2f);
+                          line(c, -0.5f, 1.2f, 0.5f, 1.2f);
+                          break;
+
+                      case STICKER: {   // ⭐ সোনালি তারা
+                          starPath(1.55f);
+                          p.setStyle(Paint.Style.FILL);
+                          p.setColor(0xFFFFC83D);
+                          c.drawPath(path, p);
+                          p.setStyle(Paint.Style.STROKE);
+                          p.setColor(0xFFE69B00);
+                          p.setStrokeWidth(s * 0.05f);
+                          c.drawPath(path, p);
+                          break;
+                      }
 
                       default:
                           break;
@@ -938,6 +1066,17 @@ jobs:
                       store.cleanup();
                   }
                   start();
+                  // অ্যাপ শুরুর ছোট্ট স্প্ল্যাশ: বইয়ের পাতা উল্টে অ্যাপ খোলে (থিম বদলে recreate হলে আর চলে না)
+                  if (savedInstanceState == null && homeBuilt) {
+                      final SplashView splash = new SplashView(this, pal.bg);
+                      addContentView(splash, new ViewGroup.LayoutParams(MATCH, MATCH));
+                      splash.play(() -> {
+                          ViewGroup parent = (ViewGroup) splash.getParent();
+                          if (parent != null) {
+                              parent.removeView(splash);
+                          }
+                      });
+                  }
               }
 
               @Override
@@ -1044,7 +1183,7 @@ jobs:
                   head.setGravity(Gravity.CENTER_VERTICAL);
                   head.setPadding(dp(20), dp(14), dp(16), dp(6));
 
-                  TextView title = Palette.tv(this, Lang.t("My Bookshelf", "আমার বইঘর"), 26, pal.text, true);
+                  TextView title = Palette.tv(this, Lang.t("Book Shelf", "বুক সেলফ"), 26, pal.text, true);
                   title.setPadding(0, dp(8), dp(12), dp(8));
                   final GestureDetector titleTap = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
                       @Override
@@ -1204,7 +1343,7 @@ jobs:
                               if (which == 0) {
                                   moveBook(b);
                               } else {
-                                  Ui.confirm(this, pal, Lang.t("Delete this book?", "বইটি মুছবেন?"),
+                                  Ui.confirm(this, pal, IconView.BOOK, Lang.t("Delete this book?", "বইটি মুছবেন?"),
                                           Lang.t("“" + b.title + "” will go to Trash first. You can restore it or delete it forever from Settings.",
                                                   "“" + b.title + "” আগে ট্র্যাশে যাবে। সেটিংস থেকে ট্র্যাশ দেখে ফিরিয়ে আনা বা চিরতরে মুছে ফেলা যাবে।"),
                                           Lang.t("Move to Trash", "ট্র্যাশে পাঠান"), Lang.t("Cancel", "থাক"), true, () -> {
@@ -1239,7 +1378,7 @@ jobs:
               }
 
               private void confirmDeleteCat(final Store.Cat c) {
-                  Ui.confirm(this, pal, Lang.t("Delete this category?", "বিভাগ মুছবেন?"),
+                  Ui.confirm(this, pal, IconView.FOLDER, Lang.t("Delete this category?", "বিভাগ মুছবেন?"),
                           Lang.t("The category “" + c.name + "” will be deleted and all its books will go to Trash.",
                                   "“" + c.name + "” বিভাগ মুছে যাবে আর এর সব বই ট্র্যাশে যাবে।"),
                           Lang.t("Delete", "মুছুন"), Lang.t("Cancel", "থাক"), true, () -> {
@@ -1727,7 +1866,7 @@ jobs:
           final class PdfView extends View {
 
               // ===== টুলের নাম (ReaderActivity এগুলো ব্যবহার করে) =====
-              static final int HAND = 0, PEN = 2, HILITE = 3, ERASER = 4, SELECT = 5, SHAPE = 6;
+              static final int HAND = 0, PEN = 2, HILITE = 3, ERASER = 4, SELECT = 5, SHAPE = 6, TEXT = 7, STICKER = 8;
 
               // ===== বদলানোর মতো সংখ্যা =====
               private static final float MAX_SCALE = 6f;            // সর্বোচ্চ জুম
@@ -1736,6 +1875,9 @@ jobs:
               private static final int HANDLE_SHOW_MS = 1300;       // স্ক্রল থামার কতক্ষণ পর হাতল মিলিয়ে যাবে
               private static final int HANDLE_HEIGHT_DP = 44;       // হাতলের উচ্চতা
               private static final int HANDLE_WIDTH_DP = 8;         // হাতলের প্রস্থ (ধরলে একটু মোটা হয়)
+              private static final float STAMP_SIZE = 0.06f;        // ⭐ স্টিকারের মাপ (পৃষ্ঠার প্রস্থের ভগ্নাংশ) — মাঝারি, স্থির
+              private static final float STAMP_GAP = 1.1f;          // টানলে দুই তারার মাঝের ফাঁক (তারার মাপের গুণ)
+              private static final String STAMP_CHAR = "\u2B50";     // ⭐
 
               interface Host {
                   void onReady(int pageCount);
@@ -1746,6 +1888,9 @@ jobs:
 
                   /** প্রথমবার (মাপ জানা নেই) খুলতে একটু সময় লাগবে। */
                   void onPreparing();
+
+                  /** লেখা টুলে পৃষ্ঠায় ট্যাপ করলে: কিবোর্ডে লেখা নিয়ে addText() ডাকতে হবে। */
+                  void onTextRequest(int page, float nx, float ny);
               }
 
               private static final class Tile {
@@ -1810,6 +1955,19 @@ jobs:
               private boolean saveDirty = false;
               private final ArrayList<Annotations.Stroke> erased = new ArrayList<Annotations.Stroke>();      // ইরেজারে কাটা পড়া আসল দাগ
               private final ArrayList<Annotations.Stroke> erasedNew = new ArrayList<Annotations.Stroke>();   // কাটার পর বেঁচে থাকা টুকরো
+
+              // লেখা ও ⭐ স্টিকার
+              private final ArrayList<Annotations.Stroke> stamped = new ArrayList<Annotations.Stroke>();     // এই টানে বসানো তারা
+              private float stX = 0f;             // সর্বশেষ তারার জায়গা
+              private float stY = 0f;
+              private int txPage = -1;            // লেখা টুলে ট্যাপের জায়গা
+              private float txPx = 0f;
+              private float txPy = 0f;
+              private float txX0 = 0f;
+              private float txY0 = 0f;
+              private boolean txMoved = false;
+              private final Paint lp = new Paint(Paint.ANTI_ALIAS_FLAG);   // লেখা আঁকার কলম
+              private final Paint mp = new Paint(Paint.ANTI_ALIAS_FLAG);   // লেখা মাপার কলম
 
               // বক্স সিলেক্ট
               private final ArrayList<Annotations.Stroke> picked = new ArrayList<Annotations.Stroke>();
@@ -2225,11 +2383,40 @@ jobs:
                       if (s.page != page) {
                           continue;
                       }
+                      if (s.isLabel()) {
+                          drawLabel(c, s, k);
+                          continue;
+                      }
                       boolean hl = s.kind == Annotations.HILITE;
                       sp.setStrokeCap(hl ? Paint.Cap.SQUARE : Paint.Cap.ROUND);
                       sp.setStrokeWidth(s.width);
                       sp.setColor(hl ? ((s.color & 0x00FFFFFF) | 0x73000000) : s.color);
                       c.drawPath(s.path(), sp);
+                  }
+                  c.restore();
+              }
+
+              /** লেখা বা ⭐ আঁকে: canvas এখন পৃষ্ঠার মাপে (০–১) বড় করা, তাই পিক্সেলে ফিরে এসে আঁকা হয় (লেখা সব সময় ধারালো থাকে)। */
+              private void drawLabel(Canvas c, Annotations.Stroke s, float k) {
+                  if (s.text == null || s.n < 2) {
+                      return;
+                  }
+                  c.save();
+                  c.scale(1f / k, 1f / k);
+                  lp.setTextSize(s.width * k);
+                  lp.setColor(s.color);
+                  Paint.FontMetrics fm = lp.getFontMetrics();
+                  float glyphH = fm.descent - fm.ascent;
+                  float lh = glyphH * 1.1f;
+                  String[] lines = s.text.split("\n", -1);
+                  float wmax = 0f;
+                  for (String ln : lines) {
+                      wmax = Math.max(wmax, lp.measureText(ln));
+                  }
+                  float left = s.pts[0] * k - wmax / 2f;
+                  float topY = s.pts[1] * k - lh * lines.length / 2f;
+                  for (int i = 0; i < lines.length; i++) {
+                      c.drawText(lines[i], left, topY + i * lh + (lh - glyphH) / 2f - fm.ascent, lp);
                   }
                   c.restore();
               }
@@ -2471,6 +2658,77 @@ jobs:
                   return ty + (top[page] + ny * vw) * scale;
               }
 
+              /** (px, py)-এ একটি ⭐ বসায়। */
+              private void stampAt(float px, float py) {
+                  Annotations.Stroke s = new Annotations.Stroke();
+                  s.page = livePage;
+                  s.kind = Annotations.STAMP;
+                  s.color = 0xFFFFC83D;
+                  s.width = STAMP_SIZE;
+                  s.text = STAMP_CHAR;
+                  s.bw = STAMP_SIZE * 0.55f;
+                  s.bh = STAMP_SIZE * 0.55f;
+                  s.add(px, py);
+                  ann.strokes.add(s);
+                  stamped.add(s);
+              }
+
+              /** আঙুল টানলে সমান ফাঁকে ফাঁকে একের পর এক ⭐ কপি হয়ে বসে যায়। */
+              private void stampTo(float px, float py) {
+                  float gap = STAMP_SIZE * STAMP_GAP;
+                  float dx = px - stX;
+                  float dy = py - stY;
+                  float dist = (float) Math.hypot(dx, dy);
+                  while (dist >= gap) {
+                      float f = gap / dist;
+                      stX += dx * f;
+                      stY += dy * f;
+                      stampAt(stX, stY);
+                      dx = px - stX;
+                      dy = py - stY;
+                      dist = (float) Math.hypot(dx, dy);
+                  }
+              }
+
+              /** কিবোর্ডে লেখা লেখাটি (x, y)-কে কেন্দ্র ধরে পৃষ্ঠায় বসায়। (ReaderActivity ডাকে) */
+              void addText(int page, float x, float y, String text) {
+                  if (ann == null || text == null || page < 0 || page >= pages) {
+                      return;
+                  }
+                  String t = text.trim();
+                  if (t.isEmpty()) {
+                      return;
+                  }
+                  if (t.length() > 600) {
+                      t = t.substring(0, 600);
+                  }
+                  Annotations.Stroke s = new Annotations.Stroke();
+                  s.page = page;
+                  s.kind = Annotations.TEXT;
+                  s.color = toolColor;
+                  s.width = toolWidth;
+                  s.text = t;
+                  mp.setTextSize(100f);
+                  String[] lines = t.split("\n", -1);
+                  float wmax = 0f;
+                  for (String ln : lines) {
+                      wmax = Math.max(wmax, mp.measureText(ln));
+                  }
+                  Paint.FontMetrics fm = mp.getFontMetrics();
+                  float lh = (fm.descent - fm.ascent) * 1.1f;
+                  float k = s.width / 100f;
+                  s.bw = wmax * k / 2f;
+                  s.bh = lh * lines.length * k / 2f;
+                  float cx = (s.bw * 2f < 1f) ? Math.max(s.bw, Math.min(1f - s.bw, x)) : 0.5f;
+                  float maxY = ratio[page];
+                  float cy = (s.bh * 2f < maxY) ? Math.max(s.bh, Math.min(maxY - s.bh, y)) : maxY / 2f;
+                  s.add(cx, cy);
+                  ann.strokes.add(s);
+                  ann.recordAdd(s);
+                  markDirty();
+                  postInvalidateOnAnimation();
+              }
+
               private void eraseAt(float px, float py) {
                   float r = (toolWidth * density) / (vw * scale);
                   if (ann.eraseAt(livePage, px, py, r, erased, erasedNew)) {
@@ -2497,6 +2755,23 @@ jobs:
                   livePage = pg;
                   lastX = x;
                   lastY = y;
+                  if (tool == STICKER) {
+                      stamped.clear();
+                      stX = px;
+                      stY = py;
+                      stampAt(px, py);
+                      postInvalidateOnAnimation();
+                      return true;
+                  }
+                  if (tool == TEXT) {
+                      txPage = pg;
+                      txPx = px;
+                      txPy = py;
+                      txX0 = x;
+                      txY0 = y;
+                      txMoved = false;
+                      return true;
+                  }
                   if (tool == ERASER) {
                       erased.clear();
                       erasedNew.clear();
@@ -2533,6 +2808,18 @@ jobs:
                       lastY = y;
                       eraseAt(px, py);
                       postInvalidateOnAnimation();
+                      return;
+                  }
+                  if (tool == STICKER) {
+                      stampTo(px, py);
+                      postInvalidateOnAnimation();
+                      return;
+                  }
+                  if (tool == TEXT) {
+                      float slop = 12f * density;
+                      if (Math.abs(x - txX0) > slop || Math.abs(y - txY0) > slop) {
+                          txMoved = true;
+                      }
                       return;
                   }
                   if (live == null) {
@@ -2580,6 +2867,17 @@ jobs:
                       }
                       erased.clear();
                       erasedNew.clear();
+                  } else if (tool == STICKER) {
+                      if (!stamped.isEmpty()) {
+                          ann.recordAddAll(new ArrayList<Annotations.Stroke>(stamped));
+                          markDirty();
+                      }
+                      stamped.clear();
+                  } else if (tool == TEXT) {
+                      if (!txMoved && host != null && txPage >= 0) {
+                          host.onTextRequest(txPage, txPx, txPy);
+                      }
+                      txPage = -1;
                   } else if (live != null) {
                       if (tool == SHAPE && !shapeMoved) {
                           ann.strokes.remove(live);   // শুধু ট্যাপ করলে আকার বসে না
@@ -2610,6 +2908,11 @@ jobs:
                       ann.strokes.addAll(erased);
                       erased.clear();
                       erasedNew.clear();
+                  } else if (tool == STICKER) {
+                      ann.strokes.removeAll(stamped);
+                      stamped.clear();
+                  } else if (tool == TEXT) {
+                      txPage = -1;
                   } else if (live != null) {
                       ann.strokes.remove(live);
                   }
@@ -2664,11 +2967,13 @@ jobs:
                   float r = -Float.MAX_VALUE;
                   float b = -Float.MAX_VALUE;
                   for (Annotations.Stroke s : picked) {
+                      float ex = s.isLabel() ? s.bw : 0f;
+                      float ey = s.isLabel() ? s.bh : 0f;
                       for (int i = 0; i + 1 < s.n; i += 2) {
-                          l = Math.min(l, s.pts[i]);
-                          r = Math.max(r, s.pts[i]);
-                          t = Math.min(t, s.pts[i + 1]);
-                          b = Math.max(b, s.pts[i + 1]);
+                          l = Math.min(l, s.pts[i] - ex);
+                          r = Math.max(r, s.pts[i] + ex);
+                          t = Math.min(t, s.pts[i + 1] - ey);
+                          b = Math.max(b, s.pts[i + 1] + ey);
                       }
                   }
                   if (l > r) {
@@ -3015,6 +3320,7 @@ jobs:
           import android.view.ViewGroup;
           import android.widget.FrameLayout;
           import android.widget.LinearLayout;
+          import android.widget.ScrollView;
           import android.widget.SeekBar;
           import android.widget.TextView;
 
@@ -3023,8 +3329,8 @@ jobs:
           /**
            * বই পড়ার পাতা।
            * ওপরের ডানের বোতাম চাপলে স্মার্টবোর্ডের মতো লম্বা টুলবার খোলে:
-           *   ওপরে: পূর্বাবস্থা / পুনরায় / মোছা (মোছা চেপে ধরলে এই পৃষ্ঠার সব দাগ মোছার অপশন আসে)।
-           *   তারপর: হাত, কলম, হাইলাইটার, ইরেজার, বক্স সিলেক্ট আর আকার (লাইন/তীর/বক্স/বৃত্ত),
+           *   ওপরে: ফেরান / পুনরায় / ইরেজার / মুছুন (মুছুন চেপে ধরলে এই পৃষ্ঠার সব দাগ মোছার অপশন আসে)।
+           *   তারপর: হাত, কলম, হাইলাইটার, বক্স সিলেক্ট, লেখা (কিবোর্ড), ⭐ স্টিকার আর আকার (লাইন/তীর/বক্স/বৃত্ত),
            *   সবার জন্য একটাই রঙের পাতা আর একটাই মাপের স্লাইডার।
            *
            * সূচি:  ১) বদলানোর মতো সংখ্যা   ২) পর্দা সাজানো   ৩) PdfView-এর খবর
@@ -3058,10 +3364,12 @@ jobs:
               private static final float PEN_MIN = 0.0015f, PEN_MAX = 0.012f;    // কলম ও আকার (পৃষ্ঠার প্রস্থের ভগ্নাংশ)
               private static final float HI_MIN = 0.008f, HI_MAX = 0.045f;       // হাইলাইটার (পৃষ্ঠার প্রস্থের ভগ্নাংশ)
               private static final float ERASER_MIN = 8f, ERASER_MAX = 40f;      // ইরেজার (dp-তে ব্যাসার্ধ)
+              private static final float TXT_MIN = 0.02f, TXT_MAX = 0.08f;       // কিবোর্ডের লেখার অক্ষরের মাপ (পৃষ্ঠার প্রস্থের ভগ্নাংশ)
 
               // টুলের তালিকা: টুল ও আইকন (নামের জন্য নিচের toolName() দেখুন) — ক্রম একই রাখুন
-              private static final int[] TOOLS = {PdfView.HAND, PdfView.PEN, PdfView.HILITE, PdfView.ERASER, PdfView.SELECT};
-              private static final int[] TOOL_ICONS = {IconView.HAND, IconView.PENCIL, IconView.HIGHLIGHTER, IconView.ERASER, IconView.SELECT};
+              // ইরেজার এখানে নেই: সেটা ওপরের সারিতে "মুছুন"-এর পাশে আছে
+              private static final int[] TOOLS = {PdfView.HAND, PdfView.PEN, PdfView.HILITE, PdfView.SELECT, PdfView.TEXT, PdfView.STICKER};
+              private static final int[] TOOL_ICONS = {IconView.HAND, IconView.PENCIL, IconView.HIGHLIGHTER, IconView.SELECT, IconView.TEXT, IconView.STICKER};
 
               // আকারের তালিকা: আকার ও আইকন (নামের জন্য shapeName()) — ত্রিভুজ ও তারা বাদ দেওয়া হয়েছে
               private static final int[] SHAPES = {Shapes.LINE, Shapes.ARROW, Shapes.RECT, Shapes.OVAL};
@@ -3070,26 +3378,28 @@ jobs:
               private static String toolName(int i) {
                   switch (i) {
                       case 0:
-                          return Lang.t("Hand — scroll & zoom", "হাত — স্ক্রল ও জুম");
+                          return Lang.t("Hand", "হাত");
                       case 1:
                           return Lang.t("Pen", "কলম");
                       case 2:
-                          return Lang.t("Highlighter", "হাইলাইটার");
+                          return Lang.t("Highlight", "হাইলাইট");
                       case 3:
-                          return Lang.t("Eraser", "ইরেজার");
+                          return Lang.t("Select", "সিলেক্ট");
+                      case 4:
+                          return Lang.t("Text", "লেখা");
                       default:
-                          return Lang.t("Box select", "বক্স সিলেক্ট");
+                          return Lang.t("Star", "তারা");
                   }
               }
 
               private static String shapeName(int i) {
                   switch (i) {
                       case 0:
-                          return Lang.t("Line", "সরলরেখা");
+                          return Lang.t("Line", "রেখা");
                       case 1:
                           return Lang.t("Arrow", "তীর");
                       case 2:
-                          return Lang.t("Rectangle", "আয়তক্ষেত্র");
+                          return Lang.t("Box", "বক্স");
                       default:
                           return Lang.t("Circle", "বৃত্ত");
                   }
@@ -3117,10 +3427,12 @@ jobs:
               private int size = START_SIZE;
 
               // প্যানেলের অংশ (ক্লিকে রং বদলানোর জন্য ধরে রাখা)
-              private FrameLayout[] toolCells;
-              private IconView[] toolCellIcons;
-              private FrameLayout[] shapeCells;
-              private IconView[] shapeCellIcons;
+              private Tile[] toolTiles;
+              private Tile[] shapeTiles;
+              private Tile undoTile;
+              private Tile redoTile;
+              private Tile eraserTile;
+              private Tile deleteTile;
               private View[] dots;
               private LinearLayout colorBox;
               private LinearLayout sizeBox;
@@ -3230,6 +3542,16 @@ jobs:
                   loading.setText(Lang.t("Getting this book ready for the first time…\nThis happens only once.", "বইটি প্রথমবার খোলার জন্য প্রস্তুত হচ্ছে…\nশুধু এই একবারই সময় লাগবে।"));
               }
 
+              /** লেখা টুলে পৃষ্ঠায় ট্যাপ করলে কিবোর্ড খুলে লেখা নেয়, তারপর সেখানে বসায়। */
+              @Override
+              public void onTextRequest(final int page, final float nx, final float ny) {
+                  hidePanel();
+                  Ui.input(this, pal, IconView.TEXT, Lang.t("Add text", "লেখা যোগ করুন"), null,
+                          Lang.t("Type here…", "এখানে লিখুন…"),
+                          InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES,
+                          Lang.t("Add", "বসান"), s -> pdf.addText(page, nx, ny, s));
+              }
+
               private void askPage() {
                   if (pageCount == 0) {
                       return;
@@ -3271,6 +3593,9 @@ jobs:
                   if (tool == PdfView.ERASER) {
                       return ERASER_MIN + (ERASER_MAX - ERASER_MIN) * f;
                   }
+                  if (tool == PdfView.TEXT) {
+                      return TXT_MIN + (TXT_MAX - TXT_MIN) * f;
+                  }
                   return PEN_MIN + (PEN_MAX - PEN_MIN) * f;
               }
 
@@ -3280,6 +3605,9 @@ jobs:
                       if (TOOLS[i] == tool && tool != PdfView.HAND) {
                           return TOOL_ICONS[i];
                       }
+                  }
+                  if (tool == PdfView.ERASER) {
+                      return IconView.ERASER;
                   }
                   if (tool == PdfView.SHAPE) {
                       for (int i = 0; i < SHAPES.length; i++) {
@@ -3295,12 +3623,46 @@ jobs:
               // ৫) টুলবারের প্যানেল (লম্বা, সরু; ওপরে পূর্বাবস্থা/পুনরায়/মোছা)
               // =====================================================================
 
-              private static final int GRID_COLS = 3;     // টুল ও আকারের ঘর প্রতি সারিতে কয়টি
-              private static final int CELL_H = 40;       // টুলের ঘরের উচ্চতা (dp)
-              private static final int ACTION_H = 34;     // ওপরের ছোট বোতামগুলোর উচ্চতা (dp)
-              private static final int PANEL_W = 236;     // প্যানেলের প্রস্থ (dp)
+              private static final int GRID_COLS = 2;     // ঘর প্রতি সারিতে কয়টি (দুটি করে)
+              private static final int CELL_H = 40;       // ঘরের উচ্চতা (dp)
+              private static final int ICON_DP = 24;      // ঘরের আইকনের মাপ (dp)
+              private static final int PANEL_W = 250;     // প্যানেলের প্রস্থ (dp)
               private static final int DOT = 30;          // রঙের বিন্দুর মাপ (dp)
               private static final int DOTS_PER_ROW = 4;  // রঙের সারিতে কয়টি বিন্দু
+
+              /** প্যানেলের একটি ঘর: বাঁয়ে আইকন, ডানে ছোট নাম। */
+              private final class Tile {
+                  final FrameLayout root;
+                  final IconView icon;
+                  final TextView label;
+                  final boolean red;
+
+                  Tile(int kind, String name, boolean red) {
+                      this.red = red;
+                      root = new FrameLayout(ReaderActivity.this);
+                      LinearLayout row = new LinearLayout(ReaderActivity.this);
+                      row.setGravity(Gravity.CENTER_VERTICAL);
+                      row.setPadding(dp(10), 0, dp(6), 0);
+                      icon = new IconView(ReaderActivity.this, kind, red ? Ui.RED : pal.text);
+                      row.addView(icon, new LinearLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP)));
+                      label = Palette.tv(ReaderActivity.this, name, 12, red ? Ui.RED : pal.text, true);
+                      label.setSingleLine(true);
+                      label.setEllipsize(TextUtils.TruncateAt.END);
+                      label.setPadding(dp(8), 0, 0, 0);
+                      row.addView(label, new LinearLayout.LayoutParams(0, WRAP, 1f));
+                      root.addView(row, new FrameLayout.LayoutParams(MATCH, MATCH));
+                      root.setContentDescription(name);
+                      mark(false);
+                  }
+
+                  /** বাছা থাকলে রঙিন ঘর, না থাকলে সাধারণ ঘর। */
+                  void mark(boolean active) {
+                      root.setBackground(pal.box(ReaderActivity.this, active ? pal.accent : pal.bg, 0, 12));
+                      int col = active ? pal.onAccent : (red ? Ui.RED : pal.text);
+                      icon.setColor(col);
+                      label.setTextColor(col);
+                  }
+              }
 
               private void togglePanel() {
                   if (overlay.getVisibility() == View.VISIBLE) {
@@ -3320,11 +3682,9 @@ jobs:
 
                   LinearLayout panel = new LinearLayout(this);
                   panel.setOrientation(LinearLayout.VERTICAL);
-                  panel.setBackground(pal.box(this, pal.card, pal.line, 18));
                   panel.setPadding(dp(8), dp(8), dp(8), dp(10));
-                  panel.setClickable(true);   // প্যানেলের ভেতরে চাপলে বন্ধ হবে না
 
-                  panel.addView(actionsRow());              // ওপরে: পূর্বাবস্থা, পুনরায়, মোছা
+                  panel.addView(actionsBlock());            // ওপরে: ফেরান, পুনরায়, ইরেজার, মুছুন
                   panel.addView(divider());
                   panel.addView(label(Lang.t("Tools", "টুল")));
                   panel.addView(toolsGrid());
@@ -3346,10 +3706,23 @@ jobs:
 
                   int screenW = getResources().getDisplayMetrics().widthPixels;
                   int w = Math.min(dp(PANEL_W), screenW - dp(20));
+                  // ছোট পর্দায় প্যানেল লম্বা হলে ভেতরে স্ক্রল করা যায়
+                  final int maxH = getResources().getDisplayMetrics().heightPixels - dp(62) - dp(90);
+                  ScrollView box = new ScrollView(this) {
+                      @Override
+                      protected void onMeasure(int widthSpec, int heightSpec) {
+                          super.onMeasure(widthSpec, View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST));
+                      }
+                  };
+                  box.setVerticalScrollBarEnabled(false);
+                  box.setBackground(pal.box(this, pal.card, pal.line, 18));
+                  box.setClipToOutline(true);
+                  box.setClickable(true);   // প্যানেলের ভেতরে চাপলে বন্ধ হবে না
+                  box.addView(panel, new FrameLayout.LayoutParams(MATCH, WRAP));
                   FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, WRAP, Gravity.TOP | Gravity.END);
                   lp.topMargin = dp(62);
                   lp.rightMargin = dp(10);
-                  overlay.addView(panel, lp);
+                  overlay.addView(box, lp);
                   overlay.setVisibility(View.VISIBLE);
                   refreshPanel();
               }
@@ -3357,12 +3730,13 @@ jobs:
               /** টুল/আকার/রং বদলালে প্যানেল নতুন করে না বানিয়ে শুধু বাছাই-চিহ্ন বদলায় (স্লাইডার টানা চলতে থাকে)। */
               private void refreshPanel() {
                   for (int i = 0; i < TOOLS.length; i++) {
-                      mark(toolCells[i], toolCellIcons[i], tool == TOOLS[i]);
+                      toolTiles[i].mark(tool == TOOLS[i]);
                   }
+                  eraserTile.mark(tool == PdfView.ERASER);
                   for (int i = 0; i < SHAPES.length; i++) {
-                      mark(shapeCells[i], shapeCellIcons[i], tool == PdfView.SHAPE && shape == SHAPES[i]);
+                      shapeTiles[i].mark(tool == PdfView.SHAPE && shape == SHAPES[i]);
                   }
-                  boolean draws = tool == PdfView.PEN || tool == PdfView.HILITE || tool == PdfView.SHAPE;
+                  boolean draws = tool == PdfView.PEN || tool == PdfView.HILITE || tool == PdfView.SHAPE || tool == PdfView.TEXT;
                   colorBox.setVisibility(draws ? View.VISIBLE : View.GONE);
                   sizeBox.setVisibility(draws || tool == PdfView.ERASER ? View.VISIBLE : View.GONE);
                   for (int i = 0; i < dots.length; i++) {
@@ -3379,50 +3753,60 @@ jobs:
               // ---------- প্যানেলের অংশ ----------
 
               /**
-               * সবচেয়ে ওপরের সারি: পূর্বাবস্থা, পুনরায়, মোছা (ছোট বোতাম)।
-               * মোছা: ছোট চাপ = বক্স সিলেক্টে বাছা দাগ মোছা; চেপে ধরা = এই পৃষ্ঠার সব দাগ মোছার অপশন।
+               * সবচেয়ে ওপরের অংশ (দুটি করে): ফেরান | পুনরায়   /   ইরেজার | মুছুন।
+               * মুছুন: ছোট চাপ = বক্স সিলেক্টে বাছা দাগ মোছা; চেপে ধরা = এই পৃষ্ঠার সব দাগ মোছার অপশন।
                */
-              private View actionsRow() {
-                  LinearLayout row = new LinearLayout(this);
-
-                  row.addView(action(IconView.UNDO, Lang.t("Undo", "পূর্বাবস্থা"), () -> {
+              private View actionsBlock() {
+                  undoTile = new Tile(IconView.UNDO, Lang.t("Undo", "ফেরান"), false);
+                  undoTile.root.setContentDescription(Lang.t("Undo", "পূর্বাবস্থা"));
+                  undoTile.root.setOnClickListener(v -> {
                       if (!pdf.undo()) {
                           Ui.toast(this, pal, Lang.t("Nothing to undo", "ফেরানোর মতো কিছু নেই"), Ui.INFO);
                       }
-                  }, null), actionParams());
+                  });
 
-                  row.addView(action(IconView.REDO, Lang.t("Redo", "পুনরায়"), () -> {
+                  redoTile = new Tile(IconView.REDO, Lang.t("Redo", "পুনরায়"), false);
+                  redoTile.root.setOnClickListener(v -> {
                       if (!pdf.redo()) {
                           Ui.toast(this, pal, Lang.t("Nothing to redo", "আবার করার মতো কিছু নেই"), Ui.INFO);
                       }
-                  }, null), actionParams());
+                  });
 
-                  row.addView(action(IconView.TRASH, Lang.t("Delete", "মুছুন"), () -> {
+                  eraserTile = new Tile(IconView.ERASER, Lang.t("Eraser", "ইরেজার"), false);
+                  eraserTile.root.setOnClickListener(v -> {
+                      tool = PdfView.ERASER;
+                      applyTool();
+                      refreshPanel();
+                  });
+
+                  deleteTile = new Tile(IconView.TRASH, Lang.t("Delete", "মুছুন"), true);
+                  deleteTile.root.setOnClickListener(v -> {
                       if (!pdf.deletePicked()) {
-                          Ui.toast(this, pal, Lang.t("Select drawings with Box select first. Press and hold to clear the whole page.",
-                                  "আগে বক্স সিলেক্ট দিয়ে দাগ বেছে নিন। পুরো পৃষ্ঠা মুছতে চেপে ধরুন।"), Ui.INFO);
+                          Ui.toast(this, pal, Lang.t("Select drawings with Select first. Press and hold to clear the whole page.",
+                                  "আগে সিলেক্ট দিয়ে দাগ বেছে নিন। পুরো পৃষ্ঠা মুছতে চেপে ধরুন।"), Ui.INFO);
                       }
-                  }, () -> {
+                  });
+                  deleteTile.root.setOnLongClickListener(v -> {
                       hidePanel();
                       Ui.confirm(this, pal,
                               Lang.t("Clear this page?", "এই পৃষ্ঠার সব দাগ মুছবেন?"),
                               Lang.t("All drawings on page " + Palette.bn(pdf.currentPage() + 1) + " will be removed. You can bring them back with Undo.",
-                                      Palette.bn(pdf.currentPage() + 1) + " নম্বর পৃষ্ঠার সব দাগ মুছে যাবে। “পূর্বাবস্থা” দিয়ে ফেরানো যাবে।"),
+                                      Palette.bn(pdf.currentPage() + 1) + " নম্বর পৃষ্ঠার সব দাগ মুছে যাবে। “ফেরান” দিয়ে ফেরানো যাবে।"),
                               Lang.t("Clear page", "পৃষ্ঠা মুছুন"), Lang.t("Cancel", "থাক"), true,
                               () -> pdf.clearCurrentPage());
-                  }), actionParams());
-                  return row;
+                      return true;
+                  });
+                  return grid(new View[]{undoTile.root, redoTile.root, eraserTile.root, deleteTile.root});
               }
 
-              /** টুলের ঘর: হাত, কলম, হাইলাইটার, ইরেজার, বক্স সিলেক্ট। */
+              /** টুলের ঘর: হাত, কলম, হাইলাইট, সিলেক্ট, লেখা, ⭐ — দুটি করে সারিতে। */
               private View toolsGrid() {
-                  toolCells = new FrameLayout[TOOLS.length];
-                  toolCellIcons = new IconView[TOOLS.length];
+                  toolTiles = new Tile[TOOLS.length];
                   View[] cells = new View[TOOLS.length];
                   for (int i = 0; i < TOOLS.length; i++) {
                       final int t = TOOLS[i];
-                      toolCellIcons[i] = new IconView(this, TOOL_ICONS[i], pal.text);
-                      toolCells[i] = cell(toolCellIcons[i], toolName(i), v -> {
+                      toolTiles[i] = new Tile(TOOL_ICONS[i], toolName(i), false);
+                      toolTiles[i].root.setOnClickListener(v -> {
                           tool = t;
                           applyTool();
                           if (t == PdfView.HAND) {
@@ -3431,26 +3815,25 @@ jobs:
                               refreshPanel();
                           }
                       });
-                      cells[i] = toolCells[i];
+                      cells[i] = toolTiles[i].root;
                   }
                   return grid(cells);
               }
 
-              /** আকারের ঘর: লাইন, তীর, বক্স, বৃত্ত। */
+              /** আকারের ঘর: রেখা, তীর, বক্স, বৃত্ত। */
               private View shapesGrid() {
-                  shapeCells = new FrameLayout[SHAPES.length];
-                  shapeCellIcons = new IconView[SHAPES.length];
+                  shapeTiles = new Tile[SHAPES.length];
                   View[] cells = new View[SHAPES.length];
                   for (int i = 0; i < SHAPES.length; i++) {
                       final int sh = SHAPES[i];
-                      shapeCellIcons[i] = new IconView(this, SHAPE_ICONS[i], pal.text);
-                      shapeCells[i] = cell(shapeCellIcons[i], shapeName(i), v -> {
+                      shapeTiles[i] = new Tile(SHAPE_ICONS[i], shapeName(i), false);
+                      shapeTiles[i].root.setOnClickListener(v -> {
                           tool = PdfView.SHAPE;
                           shape = sh;
                           applyTool();
                           refreshPanel();
                       });
-                      cells[i] = shapeCells[i];
+                      cells[i] = shapeTiles[i].root;
                   }
                   return grid(cells);
               }
@@ -3553,44 +3936,10 @@ jobs:
 
               // ---------- ছোট সাহায্যকারী ----------
 
-              private FrameLayout cell(IconView icon, String desc, View.OnClickListener l) {
-                  FrameLayout f = new FrameLayout(this);
-                  f.addView(icon, new FrameLayout.LayoutParams(MATCH, MATCH));
-                  f.setContentDescription(desc);
-                  f.setOnClickListener(l);
-                  return f;
-              }
-
               private LinearLayout.LayoutParams cellParams() {
                   LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(CELL_H), 1f);
                   lp.setMargins(dp(3), dp(2), dp(3), dp(2));
                   return lp;
-              }
-
-              private LinearLayout.LayoutParams actionParams() {
-                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(ACTION_H), 1f);
-                  lp.setMargins(dp(3), 0, dp(3), 0);
-                  return lp;
-              }
-
-              /** পূর্বাবস্থা/পুনরায়/মোছার ছোট বোতাম। onHold = চেপে ধরলে কী হবে (না থাকলে null)। */
-              private View action(int icon, String desc, final Runnable onTap, final Runnable onHold) {
-                  IconView ic = new IconView(this, icon, icon == IconView.TRASH ? Ui.RED : pal.text);
-                  FrameLayout f = cell(ic, desc, v -> onTap.run());
-                  f.setBackground(pal.box(this, pal.bg, 0, 12));
-                  if (onHold != null) {
-                      f.setOnLongClickListener(v -> {
-                          onHold.run();
-                          return true;
-                      });
-                  }
-                  return f;
-              }
-
-              /** বাছা থাকলে রঙিন ঘর, না থাকলে সাধারণ ঘর। */
-              private void mark(FrameLayout f, IconView ic, boolean active) {
-                  f.setBackground(pal.box(this, active ? pal.accent : pal.bg, 0, 12));
-                  ic.setColor(active ? pal.onAccent : pal.text);
               }
 
               private TextView label(String s) {
@@ -3707,7 +4056,7 @@ jobs:
                   bar.addView(title, new LinearLayout.LayoutParams(0, WRAP, 1f));
                   emptyAll = Ui.button(this, pal, Lang.t("Empty all", "সব মুছুন"), 0);
                   emptyAll.setVisibility(View.GONE);
-                  emptyAll.setOnClickListener(v -> Ui.confirm(this, pal, Lang.t("Empty Trash?", "ট্র্যাশ খালি করবেন?"),
+                  emptyAll.setOnClickListener(v -> Ui.confirm(this, pal, IconView.TRASH, Lang.t("Empty Trash?", "ট্র্যাশ খালি করবেন?"),
                           Lang.t("All books in Trash will be deleted forever. This cannot be undone.",
                                   "ট্র্যাশের সব বই চিরতরে মুছে যাবে। এটি আর ফেরানো যাবে না।"),
                           Lang.t("Empty all", "সব মুছুন"), Lang.t("Cancel", "থাক"), true, () -> {
@@ -3891,7 +4240,7 @@ jobs:
                       Ui.toast(this, pal, Lang.t("Book restored", "বইটি ফিরিয়ে আনা হয়েছে"));
                   });
                   TextView del = Ui.button(this, pal, Lang.t("Delete forever", "চিরতরে মুছুন"), 2);
-                  del.setOnClickListener(v -> Ui.confirm(this, pal, Lang.t("Delete forever?", "চিরতরে মুছবেন?"),
+                  del.setOnClickListener(v -> Ui.confirm(this, pal, IconView.BOOK, Lang.t("Delete forever?", "চিরতরে মুছবেন?"),
                           Lang.t("“" + b.title + "” cannot be restored. All its drawings will be deleted too.",
                                   "“" + b.title + "” আর ফেরানো যাবে না। এর সব দাগও মুছে যাবে।"),
                           Lang.t("Delete forever", "চিরতরে মুছুন"), Lang.t("Cancel", "থাক"), true, () -> {
@@ -4591,7 +4940,13 @@ jobs:
 
               static void confirm(Activity a, Palette p, String title, String msg, String yes, String no,
                                   boolean strong, final Runnable onYes) {
-                  Shell sh = shell(a, p, strong ? IconView.WARN : IconView.INFO, strong ? RED : p.text, title);
+                  confirm(a, p, strong ? IconView.WARN : IconView.INFO, title, msg, yes, no, strong, onYes);
+              }
+
+              /** icon: বাক্সের বাঁ পাশের আইকন (বই মোছায় BOOK, বিভাগ মোছায় FOLDER)। */
+              static void confirm(Activity a, Palette p, int icon, String title, String msg, String yes, String no,
+                                  boolean strong, final Runnable onYes) {
+                  Shell sh = shell(a, p, icon, strong ? RED : p.text, title);
                   TextView m = txt(a, msg, 15, p.muted, false);
                   m.setLineSpacing(0f, 1.15f);
                   m.setPadding(0, dp(a, 4), 0, dp(a, 20));
@@ -4774,6 +5129,249 @@ jobs:
               }
           }
           BOIGHOR_EOF
+          cat > app/src/main/java/com/boighor/app/SplashView.java <<'BOIGHOR_EOF'
+          package com.boighor.app;
+
+          import android.animation.Animator;
+          import android.animation.AnimatorListenerAdapter;
+          import android.animation.ValueAnimator;
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Matrix;
+          import android.graphics.Paint;
+          import android.graphics.Path;
+          import android.graphics.RectF;
+          import android.view.View;
+          import android.view.animation.LinearInterpolator;
+
+          /**
+           * অ্যাপ শুরুর ছোট্ট স্প্ল্যাশ: পর্দার মাঝখানে মাঝারি মাপের একটি বই, প্রচ্ছদ ও পাতা উল্টে খুলে যায়,
+           * তারপর স্প্ল্যাশ মিলিয়ে গিয়ে অ্যাপ দেখা যায়। পুরোটা এক সেকেন্ডেরও কম।
+           *
+           * বদলানোর মতো সংখ্যা: নিচের DURATION (মিলিসেকেন্ড), BOOK_FRACTION (বইয়ের মাপ), রংগুলো।
+           */
+          final class SplashView extends View {
+              private static final long DURATION = 950;          // বই খোলার সময় (ms)
+              private static final long FADE = 170;              // শেষে মিলিয়ে যাওয়ার সময় (ms)
+              private static final float BOOK_FRACTION = 0.40f;  // একটি পাতার প্রস্থ = পর্দার প্রস্থের এতটুকু (মাঝারি)
+
+              private static final int COVER = 0xFF1F7A5C;
+              private static final int COVER_INSIDE = 0xFFDCE9E2;
+              private static final int GOLD = 0xFFE8C26A;
+              private static final int PAGE = 0xFFFBF7EC;
+              private static final int PAGE_LINE = 0xFFD2CBB9;
+
+              private final int bg;
+              private final float d;
+              private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Path path = new Path();
+              private final RectF rf = new RectF();
+              private final Matrix m = new Matrix();
+              private final float[] src = new float[8];
+              private final float[] dst = new float[8];
+              private float t = 0f;
+
+              SplashView(Context c, int bg) {
+                  super(c);
+                  this.bg = bg;
+                  d = c.getResources().getDisplayMetrics().density;
+                  setClickable(true);   // স্প্ল্যাশ চলার সময় নিচের পর্দায় স্পর্শ যায় না
+              }
+
+              /** অ্যানিমেশন চালায়; শেষে মিলিয়ে গিয়ে end চালায়। */
+              void play(final Runnable end) {
+                  ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+                  a.setDuration(DURATION);
+                  a.setInterpolator(new LinearInterpolator());
+                  a.addUpdateListener(x -> {
+                      t = (Float) x.getAnimatedValue();
+                      invalidate();
+                  });
+                  a.addListener(new AnimatorListenerAdapter() {
+                      @Override
+                      public void onAnimationEnd(Animator animation) {
+                          animate().alpha(0f).setDuration(FADE).withEndAction(end).start();
+                      }
+                  });
+                  a.start();
+              }
+
+              /** a থেকে b-র মধ্যে ০ থেকে ১ (নরম শুরু-শেষ)। */
+              private static float seg(float v, float a, float b) {
+                  float x = Math.max(0f, Math.min(1f, (v - a) / (b - a)));
+                  return x * x * (3f - 2f * x);
+              }
+
+              @Override
+              protected void onDraw(Canvas c) {
+                  float w = getWidth();
+                  float h = getHeight();
+                  c.drawColor(bg);
+                  if (w <= 0f || h <= 0f) {
+                      return;
+                  }
+                  float bw = Math.min(w * BOOK_FRACTION, h * 0.28f);   // এক পাতার প্রস্থ
+                  float bh = bw * 1.34f;                               // উচ্চতা
+                  float cx = w / 2f;
+                  float cy = h / 2f - h * 0.02f;
+
+                  float appear = seg(t, 0f, 0.16f);
+                  float thC = (float) Math.PI * seg(t, 0.16f, 0.58f);   // প্রচ্ছদ
+                  float th1 = (float) Math.PI * seg(t, 0.30f, 0.72f);   // প্রথম পাতা
+                  float th2 = (float) Math.PI * seg(t, 0.44f, 0.86f);   // দ্বিতীয় পাতা
+                  float shift = seg(t, 0.16f, 0.86f);                    // বই মাঝে সরে আসা
+
+                  float spine = cx - (bw / 2f) * (1f - shift);
+                  float top = cy - bh / 2f;
+                  float bot = cy + bh / 2f;
+                  float ext = 4f * d;   // প্রচ্ছদ পাতার চেয়ে একটু বড়
+
+                  int layer = c.saveLayerAlpha(0f, 0f, w, h, Math.round(255f * appear));
+                  float sc = 0.86f + 0.14f * appear;
+                  c.scale(sc, sc, cx, cy);
+
+                  // বইয়ের নিচের নরম ছায়া
+                  p.setStyle(Paint.Style.FILL);
+                  p.setColor(0x26000000);
+                  rf.set(spine - bw * shift - ext, bot + 2f * d, spine + bw + ext, bot + 11f * d);
+                  c.drawRoundRect(rf, 8f * d, 8f * d, p);
+
+                  // ডান দিকের পেছনের মলাট
+                  p.setColor(COVER);
+                  rf.set(spine, top - ext, spine + bw + ext, bot + ext);
+                  c.drawRoundRect(rf, 6f * d, 6f * d, p);
+
+                  // ডান দিকের পাতা (নিচে সবসময় থাকে)
+                  c.save();
+                  c.translate(spine, top);
+                  drawPageFace(c, bw - 2f * d, bh, false);
+                  c.restore();
+
+                  // প্রচ্ছদ ও দুটি পাতা একে একে উল্টে বাঁয়ে যায়
+                  flip(c, spine, top, bot, bw, ext, thC, 0);
+                  flip(c, spine, top, bot, bw, 0f, th1, 1);
+                  flip(c, spine, top, bot, bw, 0f, th2, 2);
+
+                  // মাঝের ভাঁজের হালকা ছায়া
+                  p.setColor(0x33000000);
+                  c.drawRect(spine - 1f * d, top, spine + 1f * d, bot, p);
+
+                  c.restoreToCount(layer);
+              }
+
+              /** একটি পাতা/প্রচ্ছদ ভাঁজ (spine) ঘিরে theta (০ থেকে π) কোণে ঘোরানো অবস্থায় আঁকে। */
+              private void flip(Canvas c, float spine, float top, float bot, float bw, float ext, float theta, int kind) {
+                  float cs = (float) Math.cos(theta);
+                  float sn = (float) Math.sin(theta);
+                  if (Math.abs(cs) < 0.03f) {
+                      return;   // ঠিক খাড়া অবস্থায় দেখা যায় না
+                  }
+                  float wLocal = bw + ext - (kind == 0 ? 0f : 2f * d);
+                  float hLocal = (bot - top) + 2f * ext;
+                  float tp = top - ext;
+                  float bt = bot + ext;
+                  float lift = (bot - top) * 0.05f * sn;
+                  float xe = spine + wLocal * cs;
+
+                  src[0] = 0f;      src[1] = 0f;
+                  src[2] = wLocal;  src[3] = 0f;
+                  src[4] = wLocal;  src[5] = hLocal;
+                  src[6] = 0f;      src[7] = hLocal;
+                  dst[0] = spine;   dst[1] = tp;
+                  dst[2] = xe;      dst[3] = tp - lift;
+                  dst[4] = xe;      dst[5] = bt + lift;
+                  dst[6] = spine;   dst[7] = bt;
+                  if (!m.setPolyToPoly(src, 0, dst, 0, 4)) {
+                      return;
+                  }
+                  c.save();
+                  c.concat(m);
+                  boolean front = cs > 0f;
+                  if (kind == 0) {
+                      if (front) {
+                          drawCoverFront(c, wLocal, hLocal);
+                      } else {
+                          drawCoverInside(c, wLocal, hLocal);
+                      }
+                  } else {
+                      drawPageFace(c, wLocal, hLocal, true);
+                  }
+                  // উল্টানোর সময় পাতার গায়ে ছায়া পড়ে
+                  p.setStyle(Paint.Style.FILL);
+                  p.setColor(((int) (sn * 70f) << 24));
+                  rf.set(0f, 0f, wLocal, hLocal);
+                  c.drawRect(rf, p);
+                  c.restore();
+              }
+
+              /** প্রচ্ছদের বাইরের দিক: সবুজ, সোনালি ঘের ও মাঝে সোনালি খোলা-বইয়ের চিহ্ন। */
+              private void drawCoverFront(Canvas c, float w, float h) {
+                  p.setStyle(Paint.Style.FILL);
+                  p.setColor(COVER);
+                  rf.set(0f, 0f, w, h);
+                  c.drawRoundRect(rf, 6f * d, 6f * d, p);
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setColor(GOLD);
+                  p.setStrokeWidth(1.2f * d);
+                  rf.set(7f * d, 7f * d, w - 7f * d, h - 7f * d);
+                  c.drawRoundRect(rf, 3f * d, 3f * d, p);
+
+                  float mx = w / 2f;
+                  float my = h * 0.42f;
+                  float r = w * 0.2f;
+                  p.setStrokeWidth(1.6f * d);
+                  c.drawCircle(mx, my, r, p);
+                  path.reset();
+                  path.moveTo(mx, my - r * 0.3f);
+                  path.lineTo(mx - r * 0.7f, my - r * 0.5f);
+                  path.lineTo(mx - r * 0.7f, my + r * 0.4f);
+                  path.lineTo(mx, my + r * 0.6f);
+                  path.lineTo(mx + r * 0.7f, my + r * 0.4f);
+                  path.lineTo(mx + r * 0.7f, my - r * 0.5f);
+                  path.close();
+                  p.setStrokeJoin(Paint.Join.ROUND);
+                  c.drawPath(path, p);
+                  c.drawLine(mx, my - r * 0.3f, mx, my + r * 0.6f, p);
+                  // নিচে ছোট সোনালি দাগ
+                  c.drawLine(w * 0.32f, h * 0.76f, w * 0.68f, h * 0.76f, p);
+                  c.drawLine(w * 0.40f, h * 0.81f, w * 0.60f, h * 0.81f, p);
+              }
+
+              /** প্রচ্ছদের ভেতরের দিক: হালকা সবুজ-সাদা। */
+              private void drawCoverInside(Canvas c, float w, float h) {
+                  p.setStyle(Paint.Style.FILL);
+                  p.setColor(COVER_INSIDE);
+                  rf.set(0f, 0f, w, h);
+                  c.drawRoundRect(rf, 6f * d, 6f * d, p);
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setColor(COVER);
+                  p.setStrokeWidth(1f * d);
+                  rf.set(0.5f * d, 0.5f * d, w - 0.5f * d, h - 0.5f * d);
+                  c.drawRoundRect(rf, 6f * d, 6f * d, p);
+              }
+
+              /** পাতা: হালকা ক্রিম রং আর লেখার সারির মতো ধূসর দাগ। */
+              private void drawPageFace(Canvas c, float w, float h, boolean rounded) {
+                  p.setStyle(Paint.Style.FILL);
+                  p.setColor(PAGE);
+                  rf.set(0f, 0f, w, h);
+                  c.drawRoundRect(rf, rounded ? 3f * d : 2f * d, rounded ? 3f * d : 2f * d, p);
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setStrokeCap(Paint.Cap.ROUND);
+                  p.setStrokeWidth(1.2f * d);
+                  p.setColor(PAGE_LINE);
+                  float y = h * 0.14f;
+                  int i = 0;
+                  while (y < h * 0.88f) {
+                      float end = (i % 5 == 4) ? w * 0.55f : w * 0.86f;
+                      c.drawLine(w * 0.14f, y, end, y, p);
+                      y += h * 0.075f;
+                      i++;
+                  }
+                  p.setStrokeCap(Paint.Cap.BUTT);
+              }
+          }
+          BOIGHOR_EOF
           cat > app/src/main/res/drawable/ic_fg.xml <<'BOIGHOR_EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
@@ -4820,13 +5418,13 @@ jobs:
           cat > app/src/main/res/values/strings.xml <<'BOIGHOR_EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <string name="app_name">My Bookshelf</string>
+              <string name="app_name">Book Shelf</string>
           </resources>
           BOIGHOR_EOF
           cat > app/src/main/res/values-bn/strings.xml <<'BOIGHOR_EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <string name="app_name">আমার বইঘর</string>
+              <string name="app_name">Book Shelf</string>
           </resources>
           BOIGHOR_EOF
           cat > build.gradle <<'BOIGHOR_EOF'
