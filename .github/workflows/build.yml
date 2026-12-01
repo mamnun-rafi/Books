@@ -1005,6 +1005,7 @@ jobs:
           import android.view.ViewGroup;
           import android.widget.FrameLayout;
           import android.widget.HorizontalScrollView;
+          import android.widget.ImageView;
           import android.widget.LinearLayout;
           import android.widget.ScrollView;
           import android.widget.TextView;
@@ -1046,6 +1047,7 @@ jobs:
               private boolean bnAtStart = false;   // তৈরির সময় কোন ভাষা ছিল (সেটিংসে ভাষা বদলালে ধরার জন্য)
               private HorizontalScrollView hsv;
               private LinearLayout chips;       // বিভাগের সারি
+              private ScrollView bookScroll;    // বইয়ের তালিকার স্ক্রল (ডানে-বাঁয়ে সোয়াইপ ধরার জন্য)
               private LinearLayout listBox;     // বইয়ের তালিকা
 
               private int dp(int v) {
@@ -1185,7 +1187,7 @@ jobs:
                   head.setPadding(dp(20), dp(14), dp(16), dp(6));
 
                   TextView title = Palette.tv(this, Lang.t("Book Shelf", "বুক সেলফ"), 26, pal.text, true);
-                  title.setPadding(0, dp(8), dp(12), dp(8));
+                  title.setPadding(dp(10), dp(8), dp(12), dp(8));
                   final GestureDetector titleTap = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
                       @Override
                       public boolean onDown(MotionEvent e) {
@@ -1199,6 +1201,10 @@ jobs:
                       }
                   });
                   title.setOnTouchListener((v, ev) -> titleTap.onTouchEvent(ev));
+                  // অ্যাপের লোগো (নামের আগে)
+                  ImageView logo = new ImageView(this);
+                  logo.setImageResource(R.drawable.app_logo);
+                  head.addView(logo, new LinearLayout.LayoutParams(dp(36), dp(36)));
                   head.addView(title, new LinearLayout.LayoutParams(0, WRAP, 1f));
 
                   View plusBtn = pal.iconButton(this, IconView.PLUS, Lang.t("Add", "যোগ করুন"), v -> showAddMenu());
@@ -1214,7 +1220,36 @@ jobs:
                   root.addView(hsv, new LinearLayout.LayoutParams(MATCH, WRAP));
 
                   // বইয়ের তালিকা
-                  ScrollView sv = new ScrollView(this);
+                  // ডানে-বাঁয়ে সোয়াইপ করলে পাশের বিভাগে চলে যায় (আঙুল বাঁয়ে টানলে পরের বিভাগ, ডানে টানলে আগের বিভাগ)
+                  final GestureDetector swipe = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+                      @Override
+                      public boolean onDown(MotionEvent e) {
+                          return false;
+                      }
+
+                      @Override
+                      public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
+                          if (e1 == null || e2 == null) {
+                              return false;
+                          }
+                          float dx = e2.getX() - e1.getX();
+                          float dy = e2.getY() - e1.getY();
+                          if (Math.abs(dx) > dp(70) && Math.abs(dx) > Math.abs(dy) * 1.6f && Math.abs(vx) > dp(300)) {
+                              swipeCat(dx < 0 ? 1 : -1);
+                              return true;
+                          }
+                          return false;
+                      }
+                  });
+                  ScrollView sv = new ScrollView(this) {
+                      @Override
+                      public boolean dispatchTouchEvent(MotionEvent ev) {
+                          swipe.onTouchEvent(ev);   // শুধু দেখে; বইয়ে ট্যাপ ও ওপর-নিচ স্ক্রল আগের মতোই চলে
+                          return super.dispatchTouchEvent(ev);
+                      }
+                  };
+                  sv.setFillViewport(true);   // বই কম বা না থাকলেও পুরো ফাঁকা জায়গায় সোয়াইপ কাজ করে
+                  bookScroll = sv;
                   listBox = new LinearLayout(this);
                   listBox.setOrientation(LinearLayout.VERTICAL);
                   listBox.setPadding(dp(16), dp(4), dp(16), dp(24));
@@ -1257,6 +1292,52 @@ jobs:
                   renderBooks();
                   if (changed) {
                       Ui.fadeIn(listBox);   // বিভাগ বদলালে তালিকা নরমভাবে ভেসে ওঠে
+                  }
+              }
+
+              /** dir = +1 হলে পরের বিভাগ, -1 হলে আগের বিভাগ; তালিকা পাশে সরে নতুন তালিকা ঢুকে আসে। */
+              private void swipeCat(final int dir) {
+                  int n = store.cats.size();
+                  if (n < 2 || listBox == null) {
+                      return;
+                  }
+                  int idx = -1;
+                  for (int i = 0; i < n; i++) {
+                      if (store.cats.get(i).id.equals(sel)) {
+                          idx = i;
+                      }
+                  }
+                  int ni = idx + dir;
+                  if (idx < 0 || ni < 0 || ni >= n) {
+                      // প্রথম বা শেষ বিভাগে আর যাওয়ার নেই: একটু টান খেয়ে ফিরে আসে
+                      listBox.animate().translationX(-dir * dp(22)).setDuration(90).withEndAction(
+                              () -> listBox.animate().translationX(0f).setDuration(140).start()).start();
+                      return;
+                  }
+                  final String id = store.cats.get(ni).id;
+                  final float far = Math.max(listBox.getWidth(), dp(240)) * 0.35f;
+                  listBox.animate().cancel();
+                  listBox.animate().translationX(-dir * far).alpha(0f).setDuration(110).withEndAction(() -> {
+                      sel = id;
+                      getSharedPreferences("boighor_ui", MODE_PRIVATE).edit().putString("sel", sel).apply();
+                      renderChips();
+                      renderBooks();
+                      if (bookScroll != null) {
+                          bookScroll.scrollTo(0, 0);
+                      }
+                      showChip(id);
+                      listBox.setTranslationX(dir * far);
+                      listBox.animate().translationX(0f).alpha(1f).setDuration(170).start();
+                  }).start();
+              }
+
+              /** বাছাই করা বিভাগের বোতামটি সারির মাঝামাঝি দেখায়। */
+              private void showChip(final String id) {
+                  for (int i = 0; i < chips.getChildCount(); i++) {
+                      final View v = chips.getChildAt(i);
+                      if (id.equals(v.getTag())) {
+                          hsv.post(() -> hsv.smoothScrollTo(Math.max(0, v.getLeft() - dp(60)), 0));
+                      }
                   }
               }
 
@@ -5383,25 +5464,29 @@ jobs:
           import android.graphics.RectF;
           import android.view.View;
           import android.view.animation.AccelerateDecelerateInterpolator;
+          import android.view.animation.LinearInterpolator;
 
           /**
-           * অ্যাপ শুরুর ছোট্ট স্প্ল্যাশ: পর্দার মাঝখানে মাঝারি মাপের একটি বই, প্রচ্ছদ ও পাতা উল্টে খুলে যায়,
-           * তারপর স্প্ল্যাশ মিলিয়ে গিয়ে অ্যাপ দেখা যায়। পুরোটা দেড় সেকেন্ডের কম (বই খোলা ১.১৫ + মিলিয়ে যাওয়া ০.২৬ সেকেন্ড)।
+           * অ্যাপ শুরুর স্প্ল্যাশ: কালো পর্দার মাঝখানে ধূসর মলাটের একটি বই। প্রথমে বন্ধ বই, তারপর প্রচ্ছদ ধীরে খুলে
+           * বইয়ের শুরুর পাতা (সাদা) দেখা যায়, এরপর মাত্র দুটি পাতা নরমভাবে একে একে উল্টে যায়।
+           * শেষে বইটি আগে মিলিয়ে যায় (পর্দার রং কালোই থাকে), তারপর কালো পর্দা মিলিয়ে হোম পেজ দেখা যায়,
+           * ফলে বইয়ের কোনো ছাপ হোম পেজে যায় না। রং শুধু সাদা, কালো ও ধূসর।
            *
            * বদলানোর মতো সংখ্যা: নিচের DURATION (মিলিসেকেন্ড), BOOK_FRACTION (বইয়ের মাপ), রংগুলো।
            */
           final class SplashView extends View {
-              private static final long DURATION = 1150;          // বই খোলার সময় (ms)
-              private static final long FADE = 260;              // শেষে মিলিয়ে যাওয়ার সময় (ms)
-              private static final float BOOK_FRACTION = 0.40f;  // একটি পাতার প্রস্থ = পর্দার প্রস্থের এতটুকু (মাঝারি)
+              private static final long DURATION = 2800;         // বই খোলা ও পাতা উল্টানোর মোট সময় (ms)
+              private static final long BOOK_OUT = 240;          // শেষে বইটি মিলিয়ে যাওয়ার সময় (ms)
+              private static final long FADE = 200;              // তারপর কালো পর্দা মিলিয়ে যাওয়ার সময় (ms)
+              private static final float BOOK_FRACTION = 0.43f;  // একটি পাতার প্রস্থ = পর্দার প্রস্থের এতটুকু
 
-              private static final int COVER = 0xFF1F7A5C;
-              private static final int COVER_INSIDE = 0xFFDCE9E2;
-              private static final int GOLD = 0xFFE8C26A;
-              private static final int PAGE = 0xFFFBF7EC;
-              private static final int PAGE_LINE = 0xFFD2CBB9;
+              private static final int BG = 0xFF0C0C0C;            // কালো পর্দা
+              private static final int COVER = 0xFF3A3A3A;         // মলাট: গাঢ় ধূসর
+              private static final int COVER_EDGE = 0xFFB5B5B5;    // মলাটের ঘের: হালকা ধূসর
+              private static final int COVER_INSIDE = 0xFF8C8C8C;  // মলাটের ভেতর: মাঝারি ধূসর
+              private static final int PAGE = 0xFFFFFFFF;          // বইয়ের পাতা: সাদা
+              private static final int INK = 0xFF1A1A1A;           // মোর্স দাগ: কালো (সাদা পাতায় স্পষ্ট)
 
-              private final int bg;
               private final float d;
               private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
               private final Path path = new Path();
@@ -5409,20 +5494,20 @@ jobs:
               private final Matrix m = new Matrix();
               private final float[] src = new float[8];
               private final float[] dst = new float[8];
-              private float t = 0f;
+              private float t = 0f;      // বই খোলার অগ্রগতি (০ থেকে ১)
+              private float out = 0f;    // বই মিলিয়ে যাওয়ার অগ্রগতি (০ থেকে ১)
 
               SplashView(Context c, int bg) {
                   super(c);
-                  this.bg = bg;
                   d = c.getResources().getDisplayMetrics().density;
                   setClickable(true);   // স্প্ল্যাশ চলার সময় নিচের পর্দায় স্পর্শ যায় না
               }
 
-              /** অ্যানিমেশন চালায়; শেষে মিলিয়ে গিয়ে end চালায়। */
+              /** অ্যানিমেশন চালায়; শেষে বই মিলিয়ে, তারপর পর্দা মিলিয়ে end চালায়। */
               void play(final Runnable end) {
                   ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
                   a.setDuration(DURATION);
-                  a.setInterpolator(v -> 0.45f * v + 0.55f * (v * v * (3f - 2f * v)));   // নরম শুরু, নরম শেষ
+                  a.setInterpolator(new LinearInterpolator());   // নরম ভাবটা প্রতিটি ধাপের নিজস্ব seg() থেকেই আসে
                   a.addUpdateListener(x -> {
                       t = (Float) x.getAnimatedValue();
                       invalidate();
@@ -5430,7 +5515,19 @@ jobs:
                   a.addListener(new AnimatorListenerAdapter() {
                       @Override
                       public void onAnimationEnd(Animator animation) {
-                          animate().alpha(0f).setDuration(FADE).setInterpolator(new AccelerateDecelerateInterpolator()).withEndAction(end).start();
+                          ValueAnimator o = ValueAnimator.ofFloat(0f, 1f);
+                          o.setDuration(BOOK_OUT);
+                          o.addUpdateListener(y -> {
+                              out = (Float) y.getAnimatedValue();
+                              invalidate();
+                          });
+                          o.addListener(new AnimatorListenerAdapter() {
+                              @Override
+                              public void onAnimationEnd(Animator an) {
+                                  animate().alpha(0f).setDuration(FADE).setInterpolator(new AccelerateDecelerateInterpolator()).withEndAction(end).start();
+                              }
+                          });
+                          o.start();
                       }
                   });
                   a.start();
@@ -5446,7 +5543,7 @@ jobs:
               protected void onDraw(Canvas c) {
                   float w = getWidth();
                   float h = getHeight();
-                  c.drawColor(bg);
+                  c.drawColor(BG);
                   if (w <= 0f || h <= 0f) {
                       return;
                   }
@@ -5455,24 +5552,30 @@ jobs:
                   float cx = w / 2f;
                   float cy = h / 2f - h * 0.02f;
 
-                  float appear = seg(t, 0f, 0.20f);
-                  float thC = (float) Math.PI * seg(t, 0.16f, 0.58f);   // প্রচ্ছদ
-                  float th1 = (float) Math.PI * seg(t, 0.30f, 0.72f);   // প্রথম পাতা
-                  float th2 = (float) Math.PI * seg(t, 0.44f, 0.86f);   // দ্বিতীয় পাতা
-                  float shift = seg(t, 0.16f, 0.86f);                    // বই মাঝে সরে আসা
+                  // সময়রেখা: বন্ধ বই দেখা দেয় → প্রচ্ছদ খোলে → প্রথম পাতা উল্টায় → দ্বিতীয় পাতা উল্টায় → একটু থামা
+                  float appear = seg(t, 0f, 0.10f);
+                  float thC = (float) Math.PI * seg(t, 0.12f, 0.46f);   // প্রচ্ছদ
+                  float th1 = (float) Math.PI * seg(t, 0.50f, 0.72f);   // প্রথম পাতা
+                  float th2 = (float) Math.PI * seg(t, 0.68f, 0.90f);   // দ্বিতীয় পাতা
+                  float shift = seg(t, 0.12f, 0.46f);                    // প্রচ্ছদ খোলার সাথে সাথে বই মাঝে সরে আসে
+
+                  float alpha = appear * (1f - out);
+                  if (alpha <= 0.003f) {
+                      return;
+                  }
 
                   float spine = cx - (bw / 2f) * (1f - shift);
                   float top = cy - bh / 2f;
                   float bot = cy + bh / 2f;
                   float ext = 4f * d;   // প্রচ্ছদ পাতার চেয়ে একটু বড়
 
-                  int layer = c.saveLayerAlpha(0f, 0f, w, h, Math.round(255f * appear));
-                  float sc = 0.86f + 0.14f * appear;
+                  int layer = c.saveLayerAlpha(0f, 0f, w, h, Math.round(255f * alpha));
+                  float sc = (0.90f + 0.10f * appear) * (1f - 0.04f * out);
                   c.scale(sc, sc, cx, cy);
 
                   // বইয়ের নিচের নরম ছায়া
                   p.setStyle(Paint.Style.FILL);
-                  p.setColor(0x26000000);
+                  p.setColor(0x40000000);
                   rf.set(spine - bw * shift - ext, bot + 2f * d, spine + bw + ext, bot + 11f * d);
                   c.drawRoundRect(rf, 8f * d, 8f * d, p);
 
@@ -5481,10 +5584,10 @@ jobs:
                   rf.set(spine, top - ext, spine + bw + ext, bot + ext);
                   c.drawRoundRect(rf, 6f * d, 6f * d, p);
 
-                  // ডান দিকের পাতা (নিচে সবসময় থাকে)
+                  // ডান দিকের পাতা (বইয়ের শুরুর পাতা; নিচে সবসময় থাকে)
                   c.save();
                   c.translate(spine, top);
-                  drawPageFace(c, bw - 2f * d, bh, false, 0);
+                  drawPageFace(c, bw - 2f * d, bh, false);
                   c.restore();
 
                   // প্রচ্ছদ ও দুটি পাতা একে একে উল্টে বাঁয়ে যায়
@@ -5492,8 +5595,9 @@ jobs:
                   flip(c, spine, top, bot, bw, 0f, th1, 1);
                   flip(c, spine, top, bot, bw, 0f, th2, 2);
 
-                  // মাঝের ভাঁজের হালকা ছায়া
-                  p.setColor(0x33000000);
+                  // মাঝের ভাঁজের হালকা ছায়া (বই খোলার পর)
+                  p.setStyle(Paint.Style.FILL);
+                  p.setColor((int) (0x33 * shift) << 24);
                   c.drawRect(spine - 1f * d, top, spine + 1f * d, bot, p);
 
                   c.restoreToCount(layer);
@@ -5501,6 +5605,9 @@ jobs:
 
               /** একটি পাতা/প্রচ্ছদ ভাঁজ (spine) ঘিরে theta (০ থেকে π) কোণে ঘোরানো অবস্থায় আঁকে। */
               private void flip(Canvas c, float spine, float top, float bot, float bw, float ext, float theta, int kind) {
+                  if (theta <= 0.001f && kind != 0) {
+                      return;   // এখনো উল্টানো শুরু হয়নি
+                  }
                   float cs = (float) Math.cos(theta);
                   float sn = (float) Math.sin(theta);
                   if (Math.abs(cs) < 0.03f) {
@@ -5533,33 +5640,31 @@ jobs:
                       } else {
                           drawCoverInside(c, wLocal, hLocal);
                       }
-                  } else {
-                      if (front) {
-                      drawPageFace(c, wLocal, hLocal, true, kind == 1 ? 1 : 3);
+                  } else if (front) {
+                      drawPageFace(c, wLocal, hLocal, true);
                   } else {
                       // পাতার উল্টো পিঠ আয়নার মতো উল্টে দেখায়, তাই আগে উল্টে এঁকে নিই যেন সোজা পড়া যায়
                       c.save();
                       c.scale(-1f, 1f, wLocal / 2f, 0f);
-                      drawPageFace(c, wLocal, hLocal, true, kind == 1 ? 2 : 4);
+                      drawPageFace(c, wLocal, hLocal, true);
                       c.restore();
                   }
-                  }
-                  // উল্টানোর সময় পাতার গায়ে ছায়া পড়ে
+                  // উল্টানোর সময় পাতার গায়ে হালকা ছায়া পড়ে (থেমে থাকলে ছায়া নেই)
                   p.setStyle(Paint.Style.FILL);
-                  p.setColor(((int) (sn * 70f) << 24));
+                  p.setColor(((int) (sn * 60f) << 24));
                   rf.set(0f, 0f, wLocal, hLocal);
                   c.drawRect(rf, p);
                   c.restore();
               }
 
-              /** প্রচ্ছদের বাইরের দিক: সবুজ, সোনালি ঘের ও মাঝে সোনালি খোলা-বইয়ের চিহ্ন। */
+              /** প্রচ্ছদের বাইরের দিক: গাঢ় ধূসর, হালকা ধূসর ঘের ও মাঝে খোলা-বইয়ের চিহ্ন। */
               private void drawCoverFront(Canvas c, float w, float h) {
                   p.setStyle(Paint.Style.FILL);
                   p.setColor(COVER);
                   rf.set(0f, 0f, w, h);
                   c.drawRoundRect(rf, 6f * d, 6f * d, p);
                   p.setStyle(Paint.Style.STROKE);
-                  p.setColor(GOLD);
+                  p.setColor(COVER_EDGE);
                   p.setStrokeWidth(1.2f * d);
                   rf.set(7f * d, 7f * d, w - 7f * d, h - 7f * d);
                   c.drawRoundRect(rf, 3f * d, 3f * d, p);
@@ -5582,7 +5687,7 @@ jobs:
                   c.drawLine(mx, my - r * 0.3f, mx, my + r * 0.6f, p);
               }
 
-              /** প্রচ্ছদের ভেতরের দিক: হালকা সবুজ-সাদা। */
+              /** প্রচ্ছদের ভেতরের দিক: মাঝারি ধূসর। */
               private void drawCoverInside(Canvas c, float w, float h) {
                   p.setStyle(Paint.Style.FILL);
                   p.setColor(COVER_INSIDE);
@@ -5596,22 +5701,25 @@ jobs:
               }
 
               // =====================================================================
-              // গোপন লেখা: প্রতিটি পাতায় মোর্স কোডে "SINTHIYA"
-              // প্রতিটি পাতার সব সারিতেই শুধু এই নামের কোড: জোড় সারিতে S I N T, বিজোড় সারিতে H I Y A (বাঁ থেকে ডানে), এভাবে বারবার।
-              // বিন্দু (.) = ১ একক দাগ, ড্যাশ (-) = ৩ একক দাগ, একই অক্ষরের দাগের মাঝে ১ একক ফাঁক, অক্ষরের মাঝে ৩ একক ফাঁক।
-              // আর কোনো লেখা বা এলোমেলো দাগ নেই, তাই স্ক্রিনশট decode করলে শুধুই SINTHIYA পাওয়া যায়।
+              // গোপন লেখা: প্রতিটি পাতার প্রতিটি সারিতে মোর্স কোডে পুরো নাম "SINTHIYA" (একটানা, এক শব্দ)
+              //   S = ...   I = ..   N = -.   T = -   H = ....   I = ..   Y = -.--   A = .-
+              // আন্তর্জাতিক মোর্স নিয়ম হুবহু মানা হয়েছে, তাই যে কেউ (মানুষ বা AI) ছবি দেখে decode করলে SINTHIYA পাবে:
+              //   বিন্দু (.) = ১ একক দাগ, ড্যাশ (-) = ৩ একক দাগ (বিন্দুর ঠিক তিন গুণ লম্বা)
+              //   একই অক্ষরের দাগের মাঝে ১ একক ফাঁক, অক্ষরের মাঝে ৩ একক ফাঁক (শব্দ একটাই, তাই ৭ এককের ফাঁক নেই)
+              //   সাদা পাতায় কালো দাগ, ভোঁতা মাথা (গোল নয়), তাই বিন্দু ও ড্যাশ স্পষ্ট আলাদা বোঝা যায়।
+              //   এক সারিতে পুরো নাম একবারই, সারিগুলো একই রকম, আর কোনো এলোমেলো দাগ বা অন্য লেখা নেই।
               // =====================================================================
-              private static final String[] MORSE = {"... .. -. -", ".... .. -.-- .-"};
-              private static final int[][] SECRET = {layout(MORSE[0]), layout(MORSE[1])};
-              private static final int ROW_UNITS = 37;   // সবচেয়ে লম্বা গোপন সারির মোট একক (নিচের সারি)
+              private static final String MORSE = "... .. -. - .... .. -.-- .-";
+              private static final int[] SECRET = layout(MORSE);
+              private static final int ROW_UNITS = SECRET[SECRET.length - 2] + SECRET[SECRET.length - 1];   // পুরো সারির মোট একক
 
               /** মোর্স লেখাকে {শুরু, দৈর্ঘ্য, শুরু, দৈর্ঘ্য ...} (একক হিসেবে) তালিকায় বদলায়। */
-              private static int[] layout(String m) {
-                  int[] tmp = new int[m.length() * 2];
+              private static int[] layout(String s) {
+                  int[] tmp = new int[s.length() * 2];
                   int n = 0;
                   int pos = 0;
-                  for (int i = 0; i < m.length(); i++) {
-                      char ch = m.charAt(i);
+                  for (int i = 0; i < s.length(); i++) {
+                      char ch = s.charAt(i);
                       if (ch == ' ') {
                           pos += 2;   // অক্ষরের মাঝে মোট ৩ একক ফাঁক (১ আগেই যোগ হয়েছে)
                       } else {
@@ -5624,45 +5732,26 @@ jobs:
                   return java.util.Arrays.copyOf(tmp, n);
               }
 
-              /** সারির একটি দাগ (বিন্দু বা ড্যাশ) আঁকে। start, len একক হিসেবে। */
-              private void mark(Canvas c, float left, float y, float u, float start, float len) {
-                  float half = p.getStrokeWidth() / 2f;
-                  float x0 = left + start * u + half;
-                  float x1 = left + (start + len) * u - half;
-                  if (x1 <= x0) {
-                      x1 = x0 + 0.01f;
-                  }
-                  c.drawLine(x0, y, x1, y, p);
-              }
-
-              /** গোপন সারি আঁকে। */
-              private void secretRow(Canvas c, int[] seg, float left, float y, float u) {
-                  for (int k = 0; k + 1 < seg.length; k += 2) {
-                      mark(c, left, y, u, seg[k], seg[k + 1]);
-                  }
-              }
-
-              /** পাতা: হালকা ক্রিম রং আর লেখার সারির মতো ধূসর দাগ। face = কোন পাতা (০ থেকে ৪), গোপন সারির জায়গা বদলাতে। */
-              private void drawPageFace(Canvas c, float w, float h, boolean rounded, int face) {
+              /** পাতা: সাদা রং আর প্রতি সারিতে কালো মোর্স দাগে নাম। */
+              private void drawPageFace(Canvas c, float w, float h, boolean rounded) {
                   p.setStyle(Paint.Style.FILL);
                   p.setColor(PAGE);
                   rf.set(0f, 0f, w, h);
                   c.drawRoundRect(rf, rounded ? 3f * d : 2f * d, rounded ? 3f * d : 2f * d, p);
-                  p.setStyle(Paint.Style.STROKE);
-                  p.setStrokeCap(Paint.Cap.ROUND);
-                  p.setStrokeWidth(1.2f * d);
-                  p.setColor(PAGE_LINE);
 
-                  float left = w * 0.14f;
-                  float u = w * 0.72f / ROW_UNITS;
-                  float y = h * 0.14f;
-                  int i = 0;
-                  while (y < h * 0.88f) {
-                      secretRow(c, SECRET[i % 2], left, y, u);   // প্রতিটি সারিতে শুধুই নামের কোড
-                      y += h * 0.075f;
-                      i++;
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setStrokeCap(Paint.Cap.BUTT);   // ভোঁতা মাথা: বিন্দু আর ড্যাশের দৈর্ঘ্য ঠিক ১ : ৩ থাকে
+                  p.setColor(INK);
+                  float left = w * 0.10f;
+                  float u = w * 0.80f / ROW_UNITS;   // ১ একক = কত পিক্সেল
+                  p.setStrokeWidth(Math.max(u * 0.95f, 1f));
+                  float y = h * 0.13f;
+                  while (y < h * 0.90f) {
+                      for (int k = 0; k + 1 < SECRET.length; k += 2) {
+                          c.drawLine(left + SECRET[k] * u, y, left + (SECRET[k] + SECRET[k + 1]) * u, y, p);
+                      }
+                      y += h * 0.072f;
                   }
-                  p.setStrokeCap(Paint.Cap.BUTT);
               }
           }
           BOIGHOR_EOF
@@ -5884,12 +5973,54 @@ jobs:
               android:height="108dp"
               android:viewportWidth="108"
               android:viewportHeight="108">
+              <!-- নতুন লোগো: দুটি বাঁকা পাতার খোলা বই, মাঝখানে বুকমার্কের ফিতা, ওপরে জ্ঞানের তারা -->
+              <!-- বইয়ের নিচের বাঁকা মলাট -->
+              <path
+                  android:fillColor="#4FB095"
+                  android:pathData="M25,66 C36,64 47,66 54,73 C61,66 72,64 83,66 L83,70 C72,68 61,70 54,77 C47,70 36,68 25,70 Z" />
+              <!-- বাঁ পাতা -->
               <path
                   android:fillColor="#FFFFFF"
-                  android:pathData="M30,34 L54,40 L78,34 L78,76 L54,82 L30,76 Z" />
+                  android:pathData="M54,68 C47,62 37,60 28,62 L28,40 C37,38 47,40 54,46 Z" />
+              <!-- ডান পাতা -->
               <path
-                  android:fillColor="#1F7A5C"
-                  android:pathData="M52,40 L56,40 L56,82 L52,82 Z" />
+                  android:fillColor="#F4D58D"
+                  android:pathData="M54,68 C61,62 71,60 80,62 L80,40 C71,38 61,40 54,46 Z" />
+              <!-- বুকমার্কের ফিতা -->
+              <path
+                  android:fillColor="#E4572E"
+                  android:pathData="M63,40.5 L69,41.5 L69,57 L66,54 L63,57 Z" />
+              <!-- ওপরের তারা -->
+              <path
+                  android:fillColor="#F4D58D"
+                  android:pathData="M54,22 L55.9,28.1 L62,30 L55.9,31.9 L54,38 L52.1,31.9 L46,30 L52.1,28.1 Z" />
+          </vector>
+          BOIGHOR_EOF
+          cat > app/src/main/res/drawable/app_logo.xml <<'BOIGHOR_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#12212B"
+                  android:pathData="M24,0 L84,0 C97.3,0 108,10.7 108,24 L108,84 C108,97.3 97.3,108 84,108 L24,108 C10.7,108 0,97.3 0,84 L0,24 C0,10.7 10.7,0 24,0 Z" />
+              <path
+                  android:fillColor="#4FB095"
+                  android:pathData="M25,66 C36,64 47,66 54,73 C61,66 72,64 83,66 L83,70 C72,68 61,70 54,77 C47,70 36,68 25,70 Z" />
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M54,68 C47,62 37,60 28,62 L28,40 C37,38 47,40 54,46 Z" />
+              <path
+                  android:fillColor="#F4D58D"
+                  android:pathData="M54,68 C61,62 71,60 80,62 L80,40 C71,38 61,40 54,46 Z" />
+              <path
+                  android:fillColor="#E4572E"
+                  android:pathData="M63,40.5 L69,41.5 L69,57 L66,54 L63,57 Z" />
+              <path
+                  android:fillColor="#F4D58D"
+                  android:pathData="M54,22 L55.9,28.1 L62,30 L55.9,31.9 L54,38 L52.1,31.9 L46,30 L52.1,28.1 Z" />
           </vector>
           BOIGHOR_EOF
           cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'BOIGHOR_EOF'
@@ -5908,7 +6039,7 @@ jobs:
           cat > app/src/main/res/values/colors.xml <<'BOIGHOR_EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <color name="ic_bg">#1F7A5C</color>
+              <color name="ic_bg">#12212B</color>
               <color name="win_bg">#FFFFFF</color>
           </resources>
           BOIGHOR_EOF
