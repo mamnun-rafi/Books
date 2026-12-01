@@ -36,8 +36,8 @@ jobs:
                   applicationId 'com.boighor.app'
                   minSdk 26
                   targetSdk 34
-                  versionCode 7
-                  versionName '7.0'
+                  versionCode 8
+                  versionName '8.0'
               }
 
               // স্থায়ী সই-চাবি: এতে পরের আপডেটগুলো পুরোনো অ্যাপের ওপরেই ইনস্টল হবে, বই মুছবে না
@@ -1032,7 +1032,8 @@ jobs:
               private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
 
               // বই যোগ করার সময় কাজের ভাগ: প্রথম অংশ কপি, বাকিটা পৃষ্ঠার মাপ মাপা
-              private static final int COPY_PART = 60;   // শতকরা কত অংশ কপির জন্য
+              private static final int COPY_PART = 15;   // শতকরা কত অংশ কপির জন্য
+              private static final int SIZE_PART = 20;   // পৃষ্ঠার মাপ মাপা শেষে মোট কত শতাংশ (বাকিটা সব পাতার ছবি বানানো)
 
               /** বই কপি চলার সময় true (তখন অর্ধেক ফাইল মোছা চলবে না)। */
               private static volatile boolean busy = false;
@@ -1454,13 +1455,20 @@ jobs:
                           runOnUiThread(() -> pd.set(head, 0));
                           File out = new File(b.file);
                           if (copy(u, out, pd, head)) {
-                              // দ্বিতীয় ধাপ: পৃষ্ঠার মাপ মেপে ফাইলে রাখা (এটাই বই খোলা ধীর করত)
-                              final String prep = head + "\n" + Lang.t("Preparing pages…", "পৃষ্ঠা প্রস্তুত হচ্ছে…");
+                              // দ্বিতীয় ধাপ: পৃষ্ঠার মাপ মেপে ফাইলে রাখা
+                              final String prep = head + "\n" + Lang.t("Measuring pages…", "পৃষ্ঠার মাপ নেওয়া হচ্ছে…");
                               runOnUiThread(() -> pd.set(prep, COPY_PART));
                               PageSizes.build(out, store.sizeFile(b.id), pct -> {
-                                  final int shown = COPY_PART + pct * (100 - COPY_PART) / 100;
+                                  final int shown = COPY_PART + pct * (SIZE_PART - COPY_PART) / 100;
                                   runOnUiThread(() -> pd.set(prep, shown));
                               });
+                              // তৃতীয় ধাপ: সব পাতার ছবি এখনই বানিয়ে ফোনে রেখে দেওয়া, যাতে বই খুললে কোনো পাতাই লোড না হয়
+                              final String warmHead = head + "\n" + Lang.t("Preparing pages for instant opening… ", "বই দ্রুত খোলার জন্য পাতা প্রস্তুত হচ্ছে… ");
+                              PageCache.warm(out, store.pageDir(b.id), PageCache.width(this), (done, total) -> {
+                                  final int shown = SIZE_PART + (int) (done * (100L - SIZE_PART) / total);
+                                  final String msg = warmHead + Palette.bn(done) + "/" + Palette.bn(total);
+                                  runOnUiThread(() -> pd.set(msg, shown));
+                              }, null);
                               added.add(b);
                           } else {
                               failed++;
@@ -2227,7 +2235,7 @@ jobs:
                       y += ratio[i] * vw + gap;
                   }
                   docH = y - gap;
-                  baseW = Math.round(vw);   // ক্যাশের চাবিতে প্রস্থ থাকে, তাই একই প্রস্থে আঁকা পাতা আবার কাজে লাগে
+                  baseW = PageCache.width(getContext());   // পাতার ছবি সবসময় এই মাপে বানানো ও রাখা হয় (বই যোগের সময়ও একই মাপ)
                   pending.clear();
                   failedPages.clear();
                   tiles.clear();
@@ -2362,8 +2370,10 @@ jobs:
                           requestBase(last + k);
                       }
                   }
-                  if (first - 1 >= 0) {
-                      requestBase(first - 1);
+                  for (int k = 1; k <= 2; k++) {
+                      if (first - k >= 0) {
+                          requestBase(first - k);
+                      }
                   }
                   drawSelectionOverlay(c);
                   drawEraserRing(c);
@@ -2375,6 +2385,13 @@ jobs:
                   float r = tx + vw * scale;
                   dst.set(l, t, r, b);
                   Bitmap bm = base.get(key(i));
+                  if (bm == null && pageDir != null) {
+                      // স্থায়ী ছবি থাকলে এই ফ্রেমেই পড়ে নেয়: ধূসর "লোড হচ্ছে" ঝলক একেবারেই দেখা যায় না (হাতল টেনে দূরে গেলেও)
+                      bm = PageCache.readDisk(PageCache.file(pageDir, baseW, i));
+                      if (bm != null) {
+                          base.put(key(i), bm);
+                      }
+                  }
                   if (bm != null) {
                       c.drawBitmap(bm, null, dst, bp);
                   } else {
@@ -3523,6 +3540,7 @@ jobs:
                   Annotations ann = new Annotations(store.annFile(book.id));
                   // মাপের ফাইল থাকলে বই সঙ্গে সঙ্গে খোলে (PageSizes ও PdfView.load দেখুন)
                   pdf.load(new File(book.file), store.sizeFile(book.id), book.id, store.pageDir(book.id), book.last, ann, this);
+                  startWarm();
               }
 
               private View buildRoot() {
@@ -3611,6 +3629,21 @@ jobs:
                           Lang.t("Type here…", "এখানে লিখুন…"),
                           InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES,
                           Lang.t("Add", "বসান"), s -> pdf.addText(page, nx, ny, s));
+              }
+
+              // পুরোনো বইয়ের জন্য: সব পাতার ছবি পেছনে বসে একবার বানিয়ে রাখে, এরপর থেকে সবই সঙ্গে সঙ্গে খোলে
+              private final java.util.concurrent.atomic.AtomicBoolean cancelWarm = new java.util.concurrent.atomic.AtomicBoolean(false);
+
+              private void startWarm() {
+                  final File dir = store.pageDir(book.id);
+                  final int w = PageCache.width(this);
+                  if (PageCache.isComplete(dir, w)) {
+                      return;
+                  }
+                  final File pdfFile = new File(book.file);
+                  Thread t = new Thread(() -> PageCache.warm(pdfFile, dir, w, null, cancelWarm));
+                  t.setPriority(Thread.MIN_PRIORITY);
+                  t.start();
               }
 
               private void askPage() {
@@ -4047,6 +4080,7 @@ jobs:
               @Override
               protected void onDestroy() {
                   super.onDestroy();
+                  cancelWarm.set(true);
                   if (pdf != null) {
                       pdf.close();
                   }
@@ -5326,7 +5360,7 @@ jobs:
                   // ডান দিকের পাতা (নিচে সবসময় থাকে)
                   c.save();
                   c.translate(spine, top);
-                  drawPageFace(c, bw - 2f * d, bh, false);
+                  drawPageFace(c, bw - 2f * d, bh, false, 0);
                   c.restore();
 
                   // প্রচ্ছদ ও দুটি পাতা একে একে উল্টে বাঁয়ে যায়
@@ -5376,7 +5410,15 @@ jobs:
                           drawCoverInside(c, wLocal, hLocal);
                       }
                   } else {
-                      drawPageFace(c, wLocal, hLocal, true);
+                      if (front) {
+                      drawPageFace(c, wLocal, hLocal, true, kind == 1 ? 1 : 3);
+                  } else {
+                      // পাতার উল্টো পিঠ আয়নার মতো উল্টে দেখায়, তাই আগে উল্টে এঁকে নিই যেন সোজা পড়া যায়
+                      c.save();
+                      c.scale(-1f, 1f, wLocal / 2f, 0f);
+                      drawPageFace(c, wLocal, hLocal, true, kind == 1 ? 2 : 4);
+                      c.restore();
+                  }
                   }
                   // উল্টানোর সময় পাতার গায়ে ছায়া পড়ে
                   p.setStyle(Paint.Style.FILL);
@@ -5432,8 +5474,73 @@ jobs:
                   c.drawRoundRect(rf, 6f * d, 6f * d, p);
               }
 
-              /** পাতা: হালকা ক্রিম রং আর লেখার সারির মতো ধূসর দাগ। */
-              private void drawPageFace(Canvas c, float w, float h, boolean rounded) {
+              // =====================================================================
+              // গোপন লেখা: প্রতিটি পাতায় মোর্স কোডে "SINTHIYA"
+              // প্রতিটি পাতায় দুটি সারি: ওপরের সারি = S I N T, নিচের সারি = H I Y A (বাঁ থেকে ডানে পড়তে হয়)।
+              // বিন্দু (.) = ১ একক দাগ, ড্যাশ (-) = ৩ একক দাগ, একই অক্ষরের দাগের মাঝে ১ একক ফাঁক, অক্ষরের মাঝে ৩ একক ফাঁক।
+              // বাকি সারিগুলোতে এলোমেলো একই ধাঁচের দাগ, তাই পুরো পাতাটাকে সাধারণ লেখার মতো লাগে।
+              // =====================================================================
+              private static final String[] MORSE = {"... .. -. -", ".... .. -.-- .-"};
+              private static final int[][] SECRET = {layout(MORSE[0]), layout(MORSE[1])};
+              private static final int ROW_UNITS = 37;   // সবচেয়ে লম্বা গোপন সারির মোট একক (নিচের সারি)
+
+              /** মোর্স লেখাকে {শুরু, দৈর্ঘ্য, শুরু, দৈর্ঘ্য ...} (একক হিসেবে) তালিকায় বদলায়। */
+              private static int[] layout(String m) {
+                  int[] tmp = new int[m.length() * 2];
+                  int n = 0;
+                  int pos = 0;
+                  for (int i = 0; i < m.length(); i++) {
+                      char ch = m.charAt(i);
+                      if (ch == ' ') {
+                          pos += 2;   // অক্ষরের মাঝে মোট ৩ একক ফাঁক (১ আগেই যোগ হয়েছে)
+                      } else {
+                          int len = ch == '-' ? 3 : 1;
+                          tmp[n++] = pos;
+                          tmp[n++] = len;
+                          pos += len + 1;
+                      }
+                  }
+                  return java.util.Arrays.copyOf(tmp, n);
+              }
+
+              /** সারির একটি দাগ (বিন্দু বা ড্যাশ) আঁকে। start, len একক হিসেবে। */
+              private void mark(Canvas c, float left, float y, float u, float start, float len) {
+                  float half = p.getStrokeWidth() / 2f;
+                  float x0 = left + start * u + half;
+                  float x1 = left + (start + len) * u - half;
+                  if (x1 <= x0) {
+                      x1 = x0 + 0.01f;
+                  }
+                  c.drawLine(x0, y, x1, y, p);
+              }
+
+              /** গোপন সারি আঁকে। */
+              private void secretRow(Canvas c, int[] seg, float left, float y, float u) {
+                  for (int k = 0; k + 1 < seg.length; k += 2) {
+                      mark(c, left, y, u, seg[k], seg[k + 1]);
+                  }
+              }
+
+              /** সাধারণ সারি: গোপন সারির মতোই এলোমেলো বিন্দু-ড্যাশ (seed একই হলে সবসময় একই নকশা)। */
+              private void fillerRow(Canvas c, float left, float y, float u, float width, int seed) {
+                  int s = seed * 7919 + 17;
+                  float units = width / u;
+                  float pos = 0f;
+                  while (true) {
+                      s = s * 1103515245 + 12345;
+                      float len = ((s >>> 16) & 0x7fff) % 100 < 55 ? 1f : 3f;
+                      if (pos + len > units) {
+                          break;
+                      }
+                      mark(c, left, y, u, pos, len);
+                      s = s * 1103515245 + 12345;
+                      int g = ((s >>> 16) & 0x7fff) % 100;
+                      pos += len + (g < 60 ? 1f : (g < 90 ? 3f : 7f));
+                  }
+              }
+
+              /** পাতা: হালকা ক্রিম রং আর লেখার সারির মতো ধূসর দাগ। face = কোন পাতা (০ থেকে ৪), গোপন সারির জায়গা বদলাতে। */
+              private void drawPageFace(Canvas c, float w, float h, boolean rounded, int face) {
                   p.setStyle(Paint.Style.FILL);
                   p.setColor(PAGE);
                   rf.set(0f, 0f, w, h);
@@ -5442,11 +5549,21 @@ jobs:
                   p.setStrokeCap(Paint.Cap.ROUND);
                   p.setStrokeWidth(1.2f * d);
                   p.setColor(PAGE_LINE);
+
+                  float left = w * 0.14f;
+                  float u = w * 0.72f / ROW_UNITS;
+                  int rowA = 1 + face % 3;   // ওপরের গোপন সারি (১–৩ নম্বর)
+                  int rowB = 5 + face % 3;   // নিচের গোপন সারি (৫–৭ নম্বর); ছোট সারি ৪ ও ৯ কখনো গোপন হয় না
                   float y = h * 0.14f;
                   int i = 0;
                   while (y < h * 0.88f) {
-                      float end = (i % 5 == 4) ? w * 0.55f : w * 0.86f;
-                      c.drawLine(w * 0.14f, y, end, y, p);
+                      if (i == rowA) {
+                          secretRow(c, SECRET[0], left, y, u);
+                      } else if (i == rowB) {
+                          secretRow(c, SECRET[1], left, y, u);
+                      } else {
+                          fillerRow(c, left, y, u, (i % 5 == 4) ? w * 0.41f : w * 0.72f, face * 31 + i);
+                      }
                       y += h * 0.075f;
                       i++;
                   }
@@ -5457,23 +5574,35 @@ jobs:
           cat > app/src/main/java/com/boighor/app/PageCache.java <<'BOIGHOR_EOF'
           package com.boighor.app;
 
+          import android.content.Context;
           import android.graphics.Bitmap;
           import android.graphics.BitmapFactory;
+          import android.graphics.Color;
+          import android.graphics.pdf.PdfRenderer;
+          import android.os.ParcelFileDescriptor;
+          import android.util.DisplayMetrics;
           import android.util.LruCache;
 
           import java.io.BufferedOutputStream;
           import java.io.File;
           import java.io.FileOutputStream;
+          import java.util.concurrent.atomic.AtomicBoolean;
 
           /**
-           * পৃষ্ঠার ছবির স্থায়ী ক্যাশ — বই দ্রুত দেখানোর জন্য।
+           * পৃষ্ঠার ছবির স্থায়ী ক্যাশ — বই খুললে কোনো পাতাই যেন "লোড" না হয়।
            *
-           * দুই স্তর:
-           *   ১) মেমরি-ক্যাশ (সব বইয়ের জন্য একটাই, অ্যাপ চলা পর্যন্ত থাকে) — বই বন্ধ করে আবার খুললেও আগে দেখা পাতা সঙ্গে সঙ্গে আসে।
-           *   ২) ডিস্ক-ক্যাশ (অ্যাপের ফাইল-ফোল্ডারে, অ্যাপ বন্ধ করলেও থাকে) — একটি পাতা একবার আঁকা হলে চিরকালের জন্য ছবি হয়ে সেভ থাকে।
-           * বই চিরতরে মুছলে এর ক্যাশও মোছে (Store দেখুন)।
+           * কীভাবে কাজ করে:
+           *   ১) বই যোগ করার সময় (MainActivity) সব পাতার ছবি একবারেই বানিয়ে ফোনের ফোল্ডারে রাখা হয় (warm)।
+           *   ২) বই খুললে পাতা সরাসরি সেই ছবি থেকে আসে; PDF খোলা বা আঁকার অপেক্ষা লাগে না।
+           *   ৩) মেমরি-ক্যাশ সব বইয়ের জন্য একটাই, তাই আবার খুললে আরও দ্রুত।
+           *   ৪) যে পুরোনো বইয়ে এই ছবি নেই, সেটি প্রথমবার খুললে পেছনে বসে সব পাতা বানিয়ে রাখে।
+           * বই চিরতরে মুছলে এর ছবিও মোছে (Store দেখুন)।
            */
           final class PageCache {
+              interface Progress {
+                  void step(int done, int total);
+              }
+
               private static LruCache<String, Bitmap> mem;
 
               private PageCache() {
@@ -5481,7 +5610,7 @@ jobs:
 
               static synchronized LruCache<String, Bitmap> mem() {
                   if (mem == null) {
-                      long max = Math.max(Runtime.getRuntime().maxMemory() / 5, 32L * 1024L * 1024L);
+                      long max = Math.max(Runtime.getRuntime().maxMemory() / 4, 48L * 1024L * 1024L);
                       mem = new LruCache<String, Bitmap>((int) Math.min(Integer.MAX_VALUE, max)) {
                           @Override
                           protected int sizeOf(String key, Bitmap value) {
@@ -5492,47 +5621,70 @@ jobs:
                   return mem;
               }
 
+              /** পাতার ছবির প্রস্থ: পর্দার প্রস্থ (অ্যাপ সোজা অবস্থায় আটকানো)। বই যোগ ও পড়া দুই জায়গায় একই মাপ। */
+              static int width(Context c) {
+                  DisplayMetrics dm = c.getResources().getDisplayMetrics();
+                  return Math.min(dm.widthPixels, dm.heightPixels);
+              }
+
               static File file(File dir, int width, int page) {
                   return new File(dir, width + "_" + page + ".jpg");
               }
 
-              /** সেভ করা পাতা পড়ে; না থাকলে বা নষ্ট হলে null। */
+              static boolean isComplete(File dir, int width) {
+                  return new File(dir, "done_" + width).exists();
+              }
+
+              private static void markComplete(File dir, int width) {
+                  try {
+                      new File(dir, "done_" + width).createNewFile();
+                  } catch (Exception e) {
+                      // ignore
+                  }
+              }
+
+              /** সেভ করা পাতা পড়ে; না থাকলে null। নষ্ট ফাইল হলে মুছে দেয় (পরে আবার বানানো হবে)। */
               static Bitmap readDisk(File f) {
                   if (f == null || !f.exists()) {
                       return null;
                   }
+                  Bitmap b = null;
                   try {
                       BitmapFactory.Options o = new BitmapFactory.Options();
                       o.inPreferredConfig = Bitmap.Config.ARGB_8888;
-                      return BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+                      b = BitmapFactory.decodeFile(f.getAbsolutePath(), o);
                   } catch (Throwable e) {
-                      return null;
+                      b = null;
                   }
+                  if (b == null) {
+                      f.delete();
+                  }
+                  return b;
               }
 
               /** পাতাটি ডিস্কে রাখে (আগে অস্থায়ী ফাইলে লিখে নাম বদলায়, তাই অর্ধেক ফাইল কখনো থাকে না)। */
-              static void writeDisk(File f, Bitmap b) {
+              static boolean writeDisk(File f, Bitmap b) {
                   if (f == null || b == null) {
-                      return;
+                      return false;
                   }
-                  File tmp = new File(f.getPath() + ".tmp");
+                  File tmp = new File(f.getPath() + "." + System.nanoTime() + ".tmp");
                   try {
                       File parent = f.getParentFile();
                       if (parent != null && !parent.exists()) {
                           parent.mkdirs();
                       }
                       try (BufferedOutputStream o = new BufferedOutputStream(new FileOutputStream(tmp))) {
-                          if (!b.compress(Bitmap.CompressFormat.JPEG, 92, o)) {
+                          if (!b.compress(Bitmap.CompressFormat.JPEG, 90, o)) {
                               throw new IllegalStateException("compress failed");
                           }
                       }
+                      if (!tmp.renameTo(f)) {
+                          throw new IllegalStateException("rename failed");
+                      }
+                      return true;
                   } catch (Throwable e) {
                       tmp.delete();
-                      return;
-                  }
-                  f.delete();
-                  if (!tmp.renameTo(f)) {
-                      tmp.delete();
+                      return false;
                   }
               }
 
@@ -5548,6 +5700,85 @@ jobs:
                       }
                   }
                   dir.delete();
+              }
+
+              /**
+               * বইয়ের সব পাতার ছবি বানিয়ে dir-এ রাখে (যে পাতার ছবি আগে থেকেই আছে সেটি বাদ যায়)।
+               * নিজের আলাদা PdfRenderer খোলে, তাই পড়ার সময় চালালেও পড়ায় বাধা দেয় না।
+               * সব পাতা সফল হলে "done" চিহ্ন রাখে। cancel চাপলে মাঝপথে থামে (পরের বার বাকিটা করবে)।
+               */
+              static boolean warm(File pdf, File dir, int width, Progress progress, AtomicBoolean cancel) {
+                  if (isComplete(dir, width)) {
+                      return true;
+                  }
+                  ParcelFileDescriptor d = null;
+                  PdfRenderer r = null;
+                  try {
+                      d = ParcelFileDescriptor.open(pdf, ParcelFileDescriptor.MODE_READ_ONLY);
+                      r = new PdfRenderer(d);
+                      int n = r.getPageCount();
+                      if (n <= 0) {
+                          return false;
+                      }
+                      int failed = 0;
+                      int streak = 0;
+                      for (int i = 0; i < n; i++) {
+                          if (cancel != null && cancel.get()) {
+                              return false;
+                          }
+                          File f = file(dir, width, i);
+                          if (!f.exists()) {
+                              boolean ok = false;
+                              try {
+                                  PdfRenderer.Page pg = r.openPage(i);
+                                  Bitmap b = null;
+                                  try {
+                                      int bh = Math.max(1, Math.round(width * (float) pg.getHeight() / pg.getWidth()));
+                                      b = Bitmap.createBitmap(width, bh, Bitmap.Config.ARGB_8888);
+                                      b.eraseColor(Color.WHITE);
+                                      pg.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                                      ok = writeDisk(f, b);
+                                  } finally {
+                                      pg.close();
+                                      if (b != null) {
+                                          b.recycle();
+                                      }
+                                  }
+                              } catch (Throwable e) {
+                                  ok = false;
+                              }
+                              if (ok) {
+                                  streak = 0;
+                              } else {
+                                  failed++;
+                                  streak++;
+                                  if (streak >= 5) {
+                                      return false;   // ফোনে জায়গা নেই বা PDF নষ্ট; আর চেষ্টা নয়
+                                  }
+                              }
+                          }
+                          if (progress != null) {
+                              progress.step(i + 1, n);
+                          }
+                      }
+                      if (failed == 0) {
+                          markComplete(dir, width);
+                      }
+                      return failed == 0;
+                  } catch (Throwable e) {
+                      return false;
+                  } finally {
+                      try {
+                          if (r != null) {
+                              r.close();
+                          }
+                          if (d != null) {
+                              d.close();
+                          }
+                      } catch (Exception e) {
+                          // ignore
+                      }
+                  }
               }
           }
           BOIGHOR_EOF
