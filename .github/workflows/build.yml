@@ -1045,8 +1045,7 @@ jobs:
               private String pendingCat = "";   // নতুন বই যে বিভাগে যাবে
               private boolean homeBuilt = false;
               private boolean bnAtStart = false;   // তৈরির সময় কোন ভাষা ছিল (সেটিংসে ভাষা বদলালে ধরার জন্য)
-              private HorizontalScrollView hsv;
-              private LinearLayout chips;       // বিভাগের সারি
+              private LinearLayout rowsBox;     // বিভাগের সারিগুলো (ওপরে মূল বিভাগ, নিচে নেস্টেড বিভাগ)
               private LinearLayout listBox;     // বইয়ের তালিকা
               private ScrollView listScroll;    // বইয়ের তালিকার স্ক্রল (সোয়াইপে ওপরে ফেরানোর জন্য)
               private float swX = 0f;           // সোয়াইপ শুরুর বিন্দু
@@ -1119,7 +1118,8 @@ jobs:
 
               private void ensureSel() {
                   if (store.cat(sel) == null) {
-                      sel = store.cats.isEmpty() ? "" : store.cats.get(0).id;
+                      ArrayList<Store.Cat> top = store.children("");
+                      sel = top.isEmpty() ? "" : top.get(0).id;
                   }
               }
 
@@ -1221,13 +1221,10 @@ jobs:
                   head.addView(plusBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
                   root.addView(head, new LinearLayout.LayoutParams(MATCH, WRAP));
 
-                  // বিভাগের সারি (বাঁ থেকে ডানে, স্ক্রল করা যায়)
-                  hsv = new HorizontalScrollView(this);
-                  hsv.setHorizontalScrollBarEnabled(false);
-                  chips = new LinearLayout(this);
-                  chips.setPadding(dp(16), dp(8), dp(16), dp(8));
-                  hsv.addView(chips, new FrameLayout.LayoutParams(WRAP, WRAP));
-                  root.addView(hsv, new LinearLayout.LayoutParams(MATCH, WRAP));
+                  // বিভাগের সারি (বাঁ থেকে ডানে, স্ক্রল করা যায়); নেস্টেড বিভাগ থাকলে নিচে আরেকটি সারি আসে
+                  rowsBox = new LinearLayout(this);
+                  rowsBox.setOrientation(LinearLayout.VERTICAL);
+                  root.addView(rowsBox, new LinearLayout.LayoutParams(MATCH, WRAP));
 
                   // বইয়ের তালিকা
                   ScrollView sv = new ScrollView(this);
@@ -1240,33 +1237,78 @@ jobs:
                   return root;
               }
 
+              /** ওপরে মূল বিভাগের সারি; বাছা বিভাগের পথে যেগুলোর ভিতরে নেস্টেড বিভাগ আছে, তাদের সারি নিচে নিচে। */
               private void renderChips() {
-                  chips.removeAllViews();
-                  hsv.setVisibility(store.cats.isEmpty() ? View.GONE : View.VISIBLE);
-                  for (Store.Cat c : store.cats) {
-                      chips.addView(chip(c));
+                  rowsBox.removeAllViews();
+                  rowsBox.setVisibility(store.cats.isEmpty() ? View.GONE : View.VISIBLE);
+                  ArrayList<Store.Cat> path = store.path(sel);
+                  addChipRow(store.children(""), path, 0);
+                  for (int i = 0; i < path.size(); i++) {
+                      ArrayList<Store.Cat> kids = store.children(path.get(i).id);
+                      if (!kids.isEmpty()) {
+                          addChipRow(kids, path, i + 1);
+                      }
                   }
                   revealChip();
               }
 
+              private void addChipRow(ArrayList<Store.Cat> list, ArrayList<Store.Cat> path, int level) {
+                  HorizontalScrollView h = new HorizontalScrollView(this);
+                  h.setHorizontalScrollBarEnabled(false);
+                  LinearLayout row = new LinearLayout(this);
+                  row.setPadding(dp(16), level == 0 ? dp(8) : 0, dp(16), dp(8));
+                  for (Store.Cat c : list) {
+                      row.addView(chip(c, path, level));
+                  }
+                  h.addView(row, new FrameLayout.LayoutParams(WRAP, WRAP));
+                  rowsBox.addView(h, new LinearLayout.LayoutParams(MATCH, WRAP));
+              }
+
+              private static boolean inPath(ArrayList<Store.Cat> path, Object id) {
+                  for (Store.Cat p : path) {
+                      if (p.id.equals(id)) {
+                          return true;
+                      }
+                  }
+                  return false;
+              }
+
+              private View findChip(String id) {
+                  for (int r = 0; r < rowsBox.getChildCount(); r++) {
+                      ViewGroup row = (ViewGroup) ((HorizontalScrollView) rowsBox.getChildAt(r)).getChildAt(0);
+                      for (int i = 0; i < row.getChildCount(); i++) {
+                          if (id.equals(row.getChildAt(i).getTag())) {
+                              return row.getChildAt(i);
+                          }
+                      }
+                  }
+                  return null;
+              }
+
               /** বাছা বিভাগের বোতামটি সারির মাঝামাঝি এনে দেখায় (সোয়াইপে বিভাগ বদলালে সারিও সঙ্গে সরে)। */
               private void revealChip() {
-                  for (int i = 0; i < chips.getChildCount(); i++) {
-                      final View v = chips.getChildAt(i);
-                      if (sel.equals(v.getTag())) {
-                          hsv.post(() -> hsv.smoothScrollTo(Math.max(0, v.getLeft() - (hsv.getWidth() - v.getWidth()) / 2), 0));
-                          break;
+                  ArrayList<Store.Cat> path = store.path(sel);
+                  for (int r = 0; r < rowsBox.getChildCount(); r++) {
+                      final HorizontalScrollView h = (HorizontalScrollView) rowsBox.getChildAt(r);
+                      ViewGroup row = (ViewGroup) h.getChildAt(0);
+                      for (int i = 0; i < row.getChildCount(); i++) {
+                          final View v = row.getChildAt(i);
+                          if (inPath(path, v.getTag())) {
+                              h.post(() -> h.smoothScrollTo(Math.max(0, v.getLeft() - (h.getWidth() - v.getWidth()) / 2), 0));
+                              break;
+                          }
                       }
                   }
               }
 
-              private View chip(final Store.Cat cat) {
+              private View chip(final Store.Cat cat, ArrayList<Store.Cat> path, int level) {
                   boolean on = sel.equals(cat.id);
-                  TextView t = Palette.tv(this, cat.name, 15, on ? pal.onAccent : pal.text, on);
+                  boolean anc = !on && inPath(path, cat.id);   // বাছা বিভাগের বাইরের (মূল) বিভাগ
+                  TextView t = Palette.tv(this, cat.name, level == 0 ? 15 : 14, on ? pal.onAccent : pal.text, on || anc);
                   t.setGravity(Gravity.CENTER);
                   t.setPadding(dp(18), 0, dp(18), 0);
-                  t.setBackground(pal.box(this, on ? pal.accent : pal.card, on ? pal.accent : pal.line, 20));
-                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WRAP, dp(40));
+                  t.setBackground(pal.box(this, on ? pal.accent : pal.card, (on || anc) ? pal.accent : pal.line, 20));
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WRAP, dp(level == 0 ? 40 : 36));
                   lp.rightMargin = dp(8);
                   t.setLayoutParams(lp);
                   t.setTag(cat.id);
@@ -1311,7 +1353,7 @@ jobs:
                       case MotionEvent.ACTION_DOWN:
                           swX = ev.getX();
                           swY = ev.getY();
-                          swOk = homeBuilt && hsv != null && store.cats.size() > 1 && ev.getY() > hsv.getBottom();
+                          swOk = homeBuilt && rowsBox != null && store.siblings(sel).size() > 1 && ev.getY() > rowsBox.getBottom();
                           break;
                       case MotionEvent.ACTION_POINTER_DOWN:
                       case MotionEvent.ACTION_CANCEL:
@@ -1333,21 +1375,22 @@ jobs:
               }
 
               private void swipeCategory(int dir) {
+                  final ArrayList<Store.Cat> sib = store.siblings(sel);   // একই স্তরের বিভাগগুলোর মধ্যে সোয়াইপ
                   int idx = -1;
-                  for (int i = 0; i < store.cats.size(); i++) {
-                      if (store.cats.get(i).id.equals(sel)) {
+                  for (int i = 0; i < sib.size(); i++) {
+                      if (sib.get(i).id.equals(sel)) {
                           idx = i;
                       }
                   }
                   int next = idx + dir;
-                  if (idx < 0 || next < 0 || next >= store.cats.size()) {
+                  if (idx < 0 || next < 0 || next >= sib.size()) {
                       // প্রথম বা শেষ বিভাগে আর যাওয়ার নেই: তালিকা একটু সরে ফিরে আসে
                       listBox.animate().cancel();
                       listBox.animate().translationX(-dir * dp(16)).setDuration(90)
                               .withEndAction(() -> listBox.animate().translationX(0f).setDuration(150).start()).start();
                       return;
                   }
-                  select(store.cats.get(next).id, dir);
+                  select(sib.get(next).id, dir);
               }
 
               private void renderBooks() {
@@ -1420,7 +1463,7 @@ jobs:
                                   // পরে এখানে ওয়েবসাইট যুক্ত হবে; আপাতত শুধু বার্তা দেখায়
                                   Ui.toast(this, pal, Lang.t("Coming soon", "শীঘ্রই আসছে"), Ui.PLAIN);
                               }
-                          });
+                          }, 0, this::showNestedMenu);   // “নতুন বিভাগ” চেপে ধরলে নেস্টেড অপশন আসে
               }
 
               private void newCategory(String why) {
@@ -1428,6 +1471,32 @@ jobs:
                           Lang.t("e.g. Mathematics", "যেমন: গণিত"),
                           InputType.TYPE_CLASS_TEXT, Lang.t("Add", "যোগ করুন"), name -> {
                               Store.Cat c = store.addCat(name);
+                              select(c.id);
+                          });
+              }
+
+              /** “নতুন বিভাগ” চেপে ধরলে আসে: বিভাগের ভিতরে নতুন বিভাগ (নেস্টেড) বানানোর অপশন। */
+              private void showNestedMenu() {
+                  Ui.choose(this, pal, IconView.FOLDER, Lang.t("New category", "নতুন বিভাগ"),
+                          new String[]{Lang.t("Create nested category", "নেস্টেড বিভাগ তৈরি করুন")},
+                          new int[]{IconView.FOLDER},
+                          which -> newNestedCategory());
+              }
+
+              /** এখন খোলা বিভাগের ভিতরে নতুন বিভাগ বানায়; এরপর সেটিতেই বই যোগ করা যাবে। */
+              private void newNestedCategory() {
+                  final Store.Cat parent = store.cat(sel);
+                  if (parent == null) {
+                      newCategory(Lang.t("Create a category first. The nested category will be made inside it.",
+                              "আগে একটি বিভাগ বানান, এর ভিতরেই নেস্টেড বিভাগ হবে।"));
+                      return;
+                  }
+                  Ui.input(this, pal, IconView.FOLDER, Lang.t("Nested category", "নেস্টেড বিভাগ"),
+                          Lang.t("It will be created inside “" + parent.name + "”.",
+                                  "“" + parent.name + "” এর ভিতরে নতুন বিভাগ তৈরি হবে।"),
+                          Lang.t("e.g. Algebra", "যেমন: বীজগণিত"),
+                          InputType.TYPE_CLASS_TEXT, Lang.t("Add", "যোগ করুন"), name -> {
+                              Store.Cat c = store.addCat(name, parent.id);
                               select(c.id);
                           });
               }
@@ -1488,7 +1557,7 @@ jobs:
                   }
                   String[] names = new String[others.size()];
                   for (int i = 0; i < names.length; i++) {
-                      names[i] = others.get(i).name;
+                      names[i] = store.fullName(others.get(i));
                   }
                   Ui.choose(this, pal, IconView.FOLDER, Lang.t("Move to which category?", "কোন বিভাগে নেবেন?"), names, null, idx -> {
                       Ui.slideOut(findRow(b), () -> {
@@ -1500,23 +1569,26 @@ jobs:
               }
 
               private void confirmDeleteCat(final Store.Cat c) {
+                  final boolean nested = !store.children(c.id).isEmpty();
                   Ui.confirm(this, pal, IconView.FOLDER, Lang.t("Delete this category?", "বিভাগ মুছবেন?"),
-                          Lang.t("The category “" + c.name + "” will be deleted and all its books will go to Trash.",
-                                  "“" + c.name + "” বিভাগ মুছে যাবে আর এর সব বই ট্র্যাশে যাবে।"),
+                          nested
+                                  ? Lang.t("The category “" + c.name + "” and its nested categories will be deleted, and all their books will go to Trash.",
+                                          "“" + c.name + "” বিভাগ ও এর ভিতরের সব নেস্টেড বিভাগ মুছে যাবে আর সব বই ট্র্যাশে যাবে।")
+                                  : Lang.t("The category “" + c.name + "” will be deleted and all its books will go to Trash.",
+                                          "“" + c.name + "” বিভাগ মুছে যাবে আর এর সব বই ট্র্যাশে যাবে।"),
                           Lang.t("Delete", "মুছুন"), Lang.t("Cancel", "থাক"), true, () -> {
                               final Runnable apply = () -> {
+                                  final String back = c.parent;
                                   store.removeCat(c);
+                                  if (store.cat(sel) == null) {
+                                      sel = store.cat(back) != null ? back : "";   // নেস্টেড বিভাগ মুছলে বাইরের বিভাগে ফেরে
+                                  }
                                   ensureSel();
                                   renderChips();
                                   renderBooks();
                                   Ui.fadeIn(listBox);
                               };
-                              View chipView = null;
-                              for (int i = 0; i < chips.getChildCount(); i++) {
-                                  if (c.id.equals(chips.getChildAt(i).getTag())) {
-                                      chipView = chips.getChildAt(i);
-                                  }
-                              }
+                              View chipView = findChip(c.id);
                               if (chipView == null) {
                                   apply.run();
                               } else {
@@ -4621,6 +4693,7 @@ jobs:
               static final class Cat {
                   String id;
                   String name;
+                  String parent = "";     // যে বিভাগের ভিতরে আছে তার id; ফাঁকা = সবার ওপরের (মূল) বিভাগ
               }
 
               static final class Book {
@@ -4696,12 +4769,59 @@ jobs:
               // ------------------------------------------------------------ বিভাগ
 
               Cat addCat(String name) {
+                  return addCat(name, "");
+              }
+
+              /** parentId ফাঁকা হলে মূল বিভাগ; নইলে ওই বিভাগের ভিতরের (নেস্টেড) বিভাগ। */
+              Cat addCat(String name, String parentId) {
                   Cat c = new Cat();
                   c.id = newId();
                   c.name = name;
+                  c.parent = parentId == null ? "" : parentId;
                   cats.add(c);
                   save();
                   return c;
+              }
+
+              /** একটি বিভাগের সরাসরি ভিতরের বিভাগগুলো (parentId ফাঁকা হলে সব মূল বিভাগ)। */
+              ArrayList<Cat> children(String parentId) {
+                  ArrayList<Cat> r = new ArrayList<Cat>();
+                  String pid = parentId == null ? "" : parentId;
+                  for (Cat c : cats) {
+                      if (c.parent.equals(pid)) {
+                          r.add(c);
+                      }
+                  }
+                  return r;
+              }
+
+              /** একই স্তরের বিভাগগুলো (নিজেসহ)। */
+              ArrayList<Cat> siblings(String id) {
+                  Cat c = cat(id);
+                  return children(c == null ? "" : c.parent);
+              }
+
+              /** সবার ওপরের বিভাগ থেকে শুরু করে এই বিভাগ পর্যন্ত পথ। */
+              ArrayList<Cat> path(String id) {
+                  ArrayList<Cat> r = new ArrayList<Cat>();
+                  Cat c = cat(id);
+                  while (c != null && r.size() < 50) {
+                      r.add(0, c);
+                      c = c.parent.isEmpty() ? null : cat(c.parent);
+                  }
+                  return r;
+              }
+
+              /** “গণিত › বীজগণিত” ধরনের পুরো নাম। */
+              String fullName(Cat c) {
+                  StringBuilder sb = new StringBuilder();
+                  for (Cat p : path(c.id)) {
+                      if (sb.length() > 0) {
+                          sb.append(" › ");
+                      }
+                      sb.append(p.name);
+                  }
+                  return sb.toString();
               }
 
               Cat cat(String id) {
@@ -4713,9 +4833,16 @@ jobs:
                   return null;
               }
 
-              /** বিভাগ মুছলে তার সব বই ট্র্যাশে যায়। */
+              /** বিভাগ মুছলে তার ভিতরের সব নেস্টেড বিভাগ মুছে যায়, আর সব বই ট্র্যাশে যায়। */
               void removeCat(Cat c) {
-                  long now = System.currentTimeMillis();
+                  removeCatTree(c, System.currentTimeMillis());
+                  save();
+              }
+
+              private void removeCatTree(Cat c, long now) {
+                  for (Cat k : children(c.id)) {
+                      removeCatTree(k, now);
+                  }
                   for (Book b : books) {
                       if (!b.trashed && b.cat.equals(c.id)) {
                           b.trashed = true;
@@ -4724,7 +4851,6 @@ jobs:
                       }
                   }
                   cats.remove(c);
-                  save();
               }
 
               // ------------------------------------------------------------ বই
@@ -4864,6 +4990,7 @@ jobs:
                               Cat c = new Cat();
                               c.id = o.getString("id");
                               c.name = o.getString("name");
+                              c.parent = o.optString("p", "");
                               cats.add(c);
                           }
                       }
@@ -4893,6 +5020,13 @@ jobs:
               private void migrate() {
                   Cat other = null;
                   boolean changed = false;
+                  // বাইরের বিভাগটি না থাকলে ওই বিভাগ মূল বিভাগ হয়ে যায়, যাতে হারিয়ে না যায়
+                  for (Cat c : cats) {
+                      if (!c.parent.isEmpty() && (cat(c.parent) == null || c.parent.equals(c.id))) {
+                          c.parent = "";
+                          changed = true;
+                      }
+                  }
                   for (Book b : books) {
                       if (b.trashed) {
                           continue;
@@ -4927,6 +5061,7 @@ jobs:
                           JSONObject o = new JSONObject();
                           o.put("id", c.id);
                           o.put("name", c.name);
+                          o.put("p", c.parent);
                           ca.put(o);
                       }
                       JSONArray ba = new JSONArray();
@@ -5284,6 +5419,12 @@ jobs:
               /** icons: প্রতিটি সারির আইকন (null হলে সব সারিতে ফোল্ডার আইকন)। IconView.TRASH মানেই লাল সারি। */
               static void choose(Activity a, Palette p, int headIcon, String title, String[] items, int[] icons,
                                  final Consumer<Integer> pick) {
+                  choose(a, p, headIcon, title, items, icons, pick, -1, null);
+              }
+
+              /** longIdx: যে সারিতে চেপে ধরলে (long-press) onLong চলবে (−১ হলে কোনো সারিতেই নয়)। */
+              static void choose(Activity a, Palette p, int headIcon, String title, String[] items, int[] icons,
+                                 final Consumer<Integer> pick, final int longIdx, final Runnable onLong) {
                   Shell sh = shell(a, p, headIcon, p.text, title);
                   final Dialog d = make(a, sh.root, true);
                   LinearLayout list = new LinearLayout(a);
@@ -5305,6 +5446,13 @@ jobs:
                           d.dismiss();
                           pick.accept(idx);
                       });
+                      if (i == longIdx && onLong != null) {
+                          row.setOnLongClickListener(v -> {
+                              d.dismiss();
+                              onLong.run();
+                              return true;
+                          });
+                      }
                       LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
                       lp.bottomMargin = dp(a, 8);
                       list.addView(row, lp);
