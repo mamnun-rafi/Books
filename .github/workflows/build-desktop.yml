@@ -83,7 +83,9 @@ jobs:
                 "shortcutName": "Book Shelf",
                 "deleteAppDataOnUninstall": false,
                 "artifactName": "BookShelf-Setup.exe"
-              }
+              },
+              "npmRebuild": false,
+              "nodeGypRebuild": false
             }
           }
           BSHELF_EOF
@@ -5898,7 +5900,7 @@ jobs:
       - name: Install packages
         run: |
           cd desktop
-          npm install --no-audit --no-fund
+          npm install --no-audit --no-fund --omit=optional
       - name: Run tests
         continue-on-error: true
         run: |
