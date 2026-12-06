@@ -602,6 +602,8 @@ jobs:
               static final int LINE = 23, ARROW = 24, RECT = 25, OVAL = 26, TRIANGLE = 27, DOWNLOAD = 28;
               // লেখা (কিবোর্ড থেকে) ও ⭐ স্টিকার
               static final int TEXT = 29, STICKER = 30;
+              // এডিটের বাতিল (✕) চিহ্ন
+              static final int CLOSE = 31;
 
               private int kind;
               private int color;
@@ -760,6 +762,11 @@ jobs:
 
                       case MINUS:
                           line(c, -1f, 0f, 1f, 0f);
+                          break;
+
+                      case CLOSE:   // ✕ (ক্রস)
+                          line(c, -0.95f, -0.95f, 0.95f, 0.95f);
+                          line(c, -0.95f, 0.95f, 0.95f, -0.95f);
                           break;
 
                       case BACK:
@@ -994,11 +1001,13 @@ jobs:
           import android.content.ClipData;
           import android.content.Intent;
           import android.database.Cursor;
+          import android.graphics.drawable.GradientDrawable;
           import android.net.Uri;
           import android.os.Bundle;
           import android.provider.OpenableColumns;
           import android.provider.Settings;
           import android.text.InputType;
+          import android.text.TextUtils;
           import android.view.GestureDetector;
           import android.view.Gravity;
           import android.view.MotionEvent;
@@ -1016,14 +1025,20 @@ jobs:
           import java.io.InputStream;
           import java.io.OutputStream;
           import java.util.ArrayList;
+          import java.util.HashSet;
           import java.util.Locale;
 
           /**
            * হোম পেজ: অ্যাপের নাম (দুবার ট্যাপে সেটিংস), ＋ বোতাম,
-           * বিভাগের সারি আর বাছাই করা বিভাগের বইয়ের তালিকা।
+           * বিভাগের সারি আর বাছাই করা বিভাগের বই ও ফোল্ডারের তালিকা।
            * (থিম বদলানোর অপশন এখন শুধু সেটিংসে আছে।)
            *
+           * ফোল্ডার: বিভাগের ভিতরে তৈরি হয়, তালিকায় বইয়ের মতোই দেখায়; চাপলে ভিতরে আরেকটি পাতা খোলে (সেখানে বই ও আরও ফোল্ডার)।
+           * এডিট: সেটিংস → এডিট চাপলে এই পাতাতেই ＋ এর জায়গায় ✓ ও ✕ আসে; বই, ফোল্ডার ও বিভাগ চেপে ধরে টেনে সাজানো যায়,
+           *       আর "সিলেক্ট" চেপে অনেক বই একসাথে অন্য বিভাগে নেওয়া বা মোছা যায়।
+           *
            * সূচি:  ১) শুরু ও অনুমতি   ২) পর্দা সাজানো   ৩) ＋ মেনু ও বইয়ের মেনু   ৪) বই বাছাই ও কপি
+           *        ৫) এডিট (সাজানো, সিলেক্ট করে সরানো/মোছা)
            */
           public class MainActivity extends Activity {
 
@@ -1052,6 +1067,22 @@ jobs:
               private float swY = 0f;
               private boolean swOk = false;     // এই স্পর্শ সোয়াইপ হিসেবে গোনা হবে কিনা
 
+              private static final int EDIT_OK = 0xFF1FA463;   // এডিটের সবুজ ✓ চিহ্নের রং
+              /** true হলে ফোল্ডারের সারির ডান পাশে ছোট ফোল্ডার-আইকন দেখায় (এখন বন্ধ: ফোল্ডার ঠিক বইয়ের মতো দেখায়)। */
+              private static final boolean SHOW_FOLDER_ICON = false;
+
+              // এডিট অবস্থা: static, যাতে থিম বা ভাষা বদলে পর্দা নতুন করে সাজলেও এডিট চালু থাকে
+              private static boolean editing = false;
+              private static String editSnap = "";      // এডিট শুরুর সময়ের তালিকার কপি; ✕ চাপলে এতে ফেরে
+              private boolean selecting = false;        // এডিটের ভিতরে "সিলেক্ট" চালু কিনা
+              private final HashSet<String> picked = new HashSet<String>();   // সিলেক্ট করা বইয়ের id
+              private String curFolder = "";            // এখন খোলা ফোল্ডারের id; ফাঁকা = বিভাগের সবার ওপরের পাতা
+              private String pendingFolder = "";        // নতুন বই যে ফোল্ডারে যাবে (ফাঁকা = বিভাগের সবার ওপরের পাতা)
+              private LinearLayout head;                // ওপরের লাইন (নাম ও বোতাম)
+              private LinearLayout editBar;             // এডিটের বার: সিলেক্ট বোতাম, বাছা বইয়ের সংখ্যা, সরান/মুছুন
+              private LinearLayout folderBar;           // ফোল্ডারের ভিতরে থাকলে ফেরার বোতাম ও ফোল্ডারের নাম
+              private ArrayList<Object> shown = new ArrayList<Object>();   // এখন দেখানো ফোল্ডার ও বই (সাজানো ক্রমে)
+
               private int dp(int v) {
                   return Palette.dp(this, v);
               }
@@ -1069,6 +1100,12 @@ jobs:
                   store = Store.get(this);
                   if (!busy) {
                       store.cleanup();
+                  }
+                  if (savedInstanceState == null) {
+                      // সেটিংসের "এডিট" চাপলে এই পাতা এডিট অবস্থায় খোলে; নইলে সবসময় সাধারণ অবস্থায়
+                      editing = getIntent().getBooleanExtra("edit", false);
+                      getIntent().removeExtra("edit");
+                      editSnap = editing ? store.snapshot() : "";
                   }
                   start();
                   // অ্যাপ শুরুর ছোট্ট স্প্ল্যাশ: বইয়ের পাতা উল্টে অ্যাপ খোলে (থিম বদলে recreate হলে আর চলে না)
@@ -1101,6 +1138,33 @@ jobs:
                   }
               }
 
+              /** সেটিংস থেকে "এডিট" চাপলে চালু থাকা হোম পেজেই এডিট অবস্থা শুরু হয়। */
+              @Override
+              protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  setIntent(intent);
+                  if (intent.getBooleanExtra("edit", false)) {
+                      intent.removeExtra("edit");
+                      enterEdit();
+                  }
+              }
+
+              /** ফোল্ডারের ভিতরে থাকলে এক ধাপ বাইরে; এডিটে সিলেক্ট বন্ধ, তারপর এডিট বাতিল; নইলে অ্যাপ থেকে বের। */
+              @Override
+              public void onBackPressed() {
+                  if (!homeBuilt) {
+                      super.onBackPressed();
+                  } else if (!curFolder.isEmpty()) {
+                      goUpFolder();
+                  } else if (editing && selecting) {
+                      toggleSelect();
+                  } else if (editing) {
+                      finishEdit(false);
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
+
               /** আগে অনুমতি যাচাই, তারপর হোম পেজ। */
               private void start() {
                   if (!Permissions.missing(this).isEmpty()) {
@@ -1120,6 +1184,10 @@ jobs:
                   if (store.cat(sel) == null) {
                       ArrayList<Store.Cat> top = store.children("");
                       sel = top.isEmpty() ? "" : top.get(0).id;
+                  }
+                  Store.Folder f = store.folder(curFolder);
+                  if (!curFolder.isEmpty() && (f == null || !f.cat.equals(sel))) {
+                      curFolder = "";   // খোলা ফোল্ডারটি আর নেই বা অন্য বিভাগের: বিভাগের সবার ওপরের পাতায় ফেরে
                   }
               }
 
@@ -1190,11 +1258,44 @@ jobs:
                   root.setBackgroundColor(pal.homeBg);
                   root.setFitsSystemWindows(true);
 
-                  // ওপরের লাইন: নাম (দুবার ট্যাপে সেটিংস) | ＋ বোতাম
-                  LinearLayout head = new LinearLayout(this);
+                  // ওপরের লাইন: লোগো ও নাম (দুবার ট্যাপে সেটিংস) | ＋ বোতাম (এডিটে ✓ ও ✕) — ভিতরের জিনিস renderHead()-এ
+                  head = new LinearLayout(this);
                   head.setGravity(Gravity.CENTER_VERTICAL);
                   head.setPadding(dp(20), dp(14), dp(16), dp(6));
+                  root.addView(head, new LinearLayout.LayoutParams(MATCH, WRAP));
 
+                  // এডিটের বার (সাধারণ সময়ে লুকানো): সিলেক্ট বোতাম, বাছা বইয়ের সংখ্যা, সরান/মুছুন
+                  editBar = new LinearLayout(this);
+                  editBar.setOrientation(LinearLayout.VERTICAL);
+                  editBar.setPadding(dp(20), dp(2), dp(16), dp(8));
+                  root.addView(editBar, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+                  // বিভাগের সারি (বাঁ থেকে ডানে, স্ক্রল করা যায়); নেস্টেড বিভাগ থাকলে নিচে আরেকটি সারি আসে
+                  rowsBox = new LinearLayout(this);
+                  rowsBox.setOrientation(LinearLayout.VERTICAL);
+                  root.addView(rowsBox, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+                  // ফোল্ডারের ভিতরে থাকলে: ফেরার বোতাম ও ফোল্ডারের নাম (নইলে লুকানো)
+                  folderBar = new LinearLayout(this);
+                  folderBar.setGravity(Gravity.CENTER_VERTICAL);
+                  folderBar.setPadding(dp(16), dp(2), dp(16), dp(6));
+                  root.addView(folderBar, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+                  // বইয়ের তালিকা
+                  ScrollView sv = new ScrollView(this);
+                  listScroll = sv;
+                  listBox = new LinearLayout(this);
+                  listBox.setOrientation(LinearLayout.VERTICAL);
+                  listBox.setPadding(dp(16), dp(4), dp(16), dp(24));
+                  sv.addView(listBox, new FrameLayout.LayoutParams(MATCH, WRAP));
+                  root.addView(sv, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+                  renderHead();
+                  return root;
+              }
+
+              /** ওপরের লাইন সাজায়: লোগো ও নাম, ডানে ＋ বোতাম। এডিটে ＋ এর জায়গায় সবুজ ✓ (রেখে দিন) আর লাল ✕ (বাতিল)। */
+              private void renderHead() {
+                  head.removeAllViews();
                   TextView title = Palette.tv(this, Lang.t("Book Shelf", "বুক সেলফ"), 26, pal.text, true);
                   title.setPadding(dp(10), dp(8), dp(12), dp(8));
                   final GestureDetector titleTap = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
@@ -1205,7 +1306,9 @@ jobs:
 
                       @Override
                       public boolean onDoubleTap(MotionEvent e) {
-                          startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+                          if (!editing) {
+                              startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+                          }
                           return true;
                       }
                   });
@@ -1217,24 +1320,17 @@ jobs:
                   head.addView(logo, new LinearLayout.LayoutParams(dp(40), dp(32)));
                   head.addView(title, new LinearLayout.LayoutParams(0, WRAP, 1f));
 
-                  View plusBtn = pal.iconButton(this, IconView.PLUS, Lang.t("Add", "যোগ করুন"), v -> showAddMenu());
-                  head.addView(plusBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
-                  root.addView(head, new LinearLayout.LayoutParams(MATCH, WRAP));
-
-                  // বিভাগের সারি (বাঁ থেকে ডানে, স্ক্রল করা যায়); নেস্টেড বিভাগ থাকলে নিচে আরেকটি সারি আসে
-                  rowsBox = new LinearLayout(this);
-                  rowsBox.setOrientation(LinearLayout.VERTICAL);
-                  root.addView(rowsBox, new LinearLayout.LayoutParams(MATCH, WRAP));
-
-                  // বইয়ের তালিকা
-                  ScrollView sv = new ScrollView(this);
-                  listScroll = sv;
-                  listBox = new LinearLayout(this);
-                  listBox.setOrientation(LinearLayout.VERTICAL);
-                  listBox.setPadding(dp(16), dp(4), dp(16), dp(24));
-                  sv.addView(listBox, new FrameLayout.LayoutParams(MATCH, WRAP));
-                  root.addView(sv, new LinearLayout.LayoutParams(MATCH, 0, 1f));
-                  return root;
+                  if (editing) {
+                      View ok = pal.iconButton(this, IconView.CHECK, EDIT_OK, Lang.t("Done", "শেষ"), v -> finishEdit(true));
+                      View no = pal.iconButton(this, IconView.CLOSE, Ui.RED, Lang.t("Cancel", "বাতিল"), v -> finishEdit(false));
+                      LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+                      okLp.rightMargin = dp(8);
+                      head.addView(ok, okLp);
+                      head.addView(no, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                  } else {
+                      View plusBtn = pal.iconButton(this, IconView.PLUS, Lang.t("Add", "যোগ করুন"), v -> showAddMenu());
+                      head.addView(plusBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                  }
               }
 
               /** ওপরে মূল বিভাগের সারি; বাছা বিভাগের পথে যেগুলোর ভিতরে নেস্টেড বিভাগ আছে, তাদের সারি নিচে নিচে। */
@@ -1252,7 +1348,7 @@ jobs:
                   revealChip();
               }
 
-              private void addChipRow(ArrayList<Store.Cat> list, ArrayList<Store.Cat> path, int level) {
+              private void addChipRow(final ArrayList<Store.Cat> list, ArrayList<Store.Cat> path, int level) {
                   HorizontalScrollView h = new HorizontalScrollView(this);
                   h.setHorizontalScrollBarEnabled(false);
                   LinearLayout row = new LinearLayout(this);
@@ -1262,6 +1358,19 @@ jobs:
                   }
                   h.addView(row, new FrameLayout.LayoutParams(WRAP, WRAP));
                   rowsBox.addView(h, new LinearLayout.LayoutParams(MATCH, WRAP));
+                  if (editing) {
+                      // এডিটে বিভাগের বোতাম চেপে ধরে ডানে-বাঁয়ে টেনে সাজানো যায় (একই সারির ভিতরে)
+                      Reorder.attach(row, h, false, (from, to) -> {
+                          Store.Cat moved = list.remove(from);
+                          list.add(to, moved);
+                          ArrayList<String> ids = new ArrayList<String>();
+                          for (Store.Cat c : list) {
+                              ids.add(c.id);
+                          }
+                          store.reorderCats(ids);
+                          renderChips();
+                      });
+                  }
               }
 
               private static boolean inPath(ArrayList<Store.Cat> path, Object id) {
@@ -1313,10 +1422,13 @@ jobs:
                   t.setLayoutParams(lp);
                   t.setTag(cat.id);
                   t.setOnClickListener(v -> select(cat.id));
-                  t.setOnLongClickListener(v -> {
-                      confirmDeleteCat(cat);
-                      return true;
-                  });
+                  if (!editing) {
+                      // চেপে ধরলে নাম বদলান / মুছুন মেনু (এডিটে চেপে ধরা মানে টেনে সাজানো, তাই মেনু আসে না)
+                      t.setOnLongClickListener(v -> {
+                          catMenu(cat);
+                          return true;
+                      });
+                  }
                   return t;
               }
 
@@ -1326,8 +1438,12 @@ jobs:
 
               /** dir: ০ = বোতাম চেপে (নিচ থেকে ভেসে ওঠে); +১ = বাঁয়ে টেনে পরের বিভাগ; -১ = ডানে টেনে আগের বিভাগ। */
               private void select(String id, int dir) {
-                  boolean changed = !id.equals(sel);
+                  boolean changed = !id.equals(sel) || !curFolder.isEmpty();
                   sel = id;
+                  curFolder = "";   // বিভাগ বদলালে (বা বিভাগের নামে চাপলে) বিভাগের সবার ওপরের পাতায় ফেরে
+                  if (changed) {
+                      picked.clear();
+                  }
                   getSharedPreferences("boighor_ui", MODE_PRIVATE).edit().putString("sel", sel).apply();
                   renderChips();
                   renderBooks();
@@ -1364,7 +1480,7 @@ jobs:
                               swOk = false;
                               float dx = ev.getX() - swX;
                               float dy = ev.getY() - swY;
-                              if (Math.abs(dx) > dp(70) && Math.abs(dx) > Math.abs(dy) * 1.8f) {
+                              if (Math.abs(dx) > dp(70) && Math.abs(dx) > Math.abs(dy) * 1.8f && !Reorder.active) {
                                   swipeCategory(dx < 0 ? 1 : -1);   // বাঁয়ে টানলে পরের, ডানে টানলে আগের বিভাগ
                               }
                           }
@@ -1393,43 +1509,161 @@ jobs:
                   select(sib.get(next).id, dir);
               }
 
+              /** বিভাগের (বা খোলা ফোল্ডারের) ফোল্ডার ও বই সাজানো ক্রমে দেখায়। */
               private void renderBooks() {
                   listBox.removeAllViews();
-                  ArrayList<Store.Book> shown = store.inCat(sel);
-                  for (final Store.Book b : shown) {
-                      FrameLayout row = new FrameLayout(this);
-                      row.setBackground(pal.bookBox(this, 14));   // হালকা থিমে দুই রঙের, গাঢ় থিমে আগের মতো
-                      row.setTag(b.id);                           // অ্যানিমেশনে সারিটি খুঁজে পেতে
-                      TextView t = Palette.tv(this, b.title, 16, pal.text, true);
-                      t.setPadding(dp(16), dp(16), dp(16), dp(16));
-                      row.addView(t, new FrameLayout.LayoutParams(MATCH, WRAP));
+                  renderFolderBar();
+                  renderEditBar();
+                  shown = store.items(sel, curFolder);
+                  for (Object o : shown) {
+                      if (o instanceof Store.Folder) {
+                          listBox.addView(folderRow((Store.Folder) o), rowParams());
+                      } else {
+                          listBox.addView(bookRow((Store.Book) o), rowParams());
+                      }
+                  }
+                  if (shown.isEmpty()) {
+                      String msg = null;
+                      if (store.cats.isEmpty()) {
+                          msg = Lang.t("No categories yet.\nTap ＋ above to create your first category.",
+                                  "এখনো কোনো বিভাগ নেই।\nওপরের ＋ চেপে প্রথম বিভাগ বানান।");
+                      } else if (editing && (!curFolder.isEmpty() || store.children(sel).isEmpty())) {
+                          // নেস্টেড বিভাগ থাকলে এডিটেও "কিছু নেই" লেখা দেখানো হয় না
+                          msg = Lang.t("Nothing here yet.", "এখানে এখনো কিছু নেই।");
+                      } else if (!curFolder.isEmpty()) {
+                          msg = Lang.t("This folder is empty.\nTap ＋ above to add books.",
+                                  "এই ফোল্ডারটি খালি।\nওপরের ＋ চেপে বই যোগ করুন।");
+                      } else if (store.children(sel).isEmpty()) {
+                          // বিভাগের ভিতরে নেস্টেড বিভাগ থাকলে "বই নেই" লেখাটি দেখানো হয় না
+                          msg = Lang.t("No books in this category yet.\nTap ＋ above to add books.",
+                                  "এই বিভাগে এখনো বই নেই।\nওপরের ＋ চেপে বই যোগ করুন।");
+                      }
+                      if (msg != null) {
+                          TextView e = Palette.tv(this, msg, 16, pal.muted, false);
+                          e.setGravity(Gravity.CENTER);
+                          e.setPadding(dp(24), dp(56), dp(24), dp(24));
+                          listBox.addView(e, new LinearLayout.LayoutParams(MATCH, WRAP));
+                      }
+                  } else if (editing && !selecting) {
+                      // এডিটে সারি চেপে ধরে ওপর-নিচে টেনে সাজানো যায়
+                      Reorder.attach(listBox, listScroll, true, (from, to) -> {
+                          Object moved = shown.remove(from);
+                          shown.add(to, moved);
+                          store.setOrder(shown);
+                          renderBooks();
+                      });
+                  }
+              }
+
+              private LinearLayout.LayoutParams rowParams() {
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
+                  lp.bottomMargin = dp(10);
+                  return lp;
+              }
+
+              /** একটি বইয়ের সারি। সাধারণ অবস্থায়: চাপলে খোলে, চেপে ধরলে মেনু। এডিটের সিলেক্টে: চাপলে বাছা/বাদ। */
+              private View bookRow(final Store.Book b) {
+                  final FrameLayout row = new FrameLayout(this);
+                  row.setBackground(pal.bookBox(this, 14));   // হালকা থিমে দুই রঙের, গাঢ় থিমে আগের মতো
+                  row.setTag(b.id);                           // অ্যানিমেশনে সারিটি খুঁজে পেতে
+                  TextView t = Palette.tv(this, b.title, 16, pal.text, true);
+                  t.setPadding(dp(16), dp(16), selecting ? dp(56) : dp(16), dp(16));
+                  row.addView(t, new FrameLayout.LayoutParams(MATCH, WRAP));
+                  if (selecting) {
+                      row.addView(pickMark(), markParams());   // সারির ২য় অংশ: ডানের গোল চিহ্ন
+                      paintPick(row, picked.contains(b.id));
+                      row.setOnClickListener(v -> togglePick(b.id, row));
+                  } else if (!editing) {
                       row.setOnClickListener(v -> openBook(b));
                       row.setOnLongClickListener(v -> {
                           bookMenu(b);
                           return true;
                       });
-                      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
-                      lp.bottomMargin = dp(10);
-                      listBox.addView(row, lp);
                   }
-                  if (shown.isEmpty()) {
-                      String msg = store.cats.isEmpty()
-                              ? Lang.t("No categories yet.\nTap ＋ above to create your first category.",
-                                      "এখনো কোনো বিভাগ নেই।\nওপরের ＋ চেপে প্রথম বিভাগ বানান।")
-                              : Lang.t("No books in this category yet.\nTap ＋ above to add books.",
-                                      "এই বিভাগে এখনো বই নেই।\nওপরের ＋ চেপে বই যোগ করুন।");
-                      TextView e = Palette.tv(this, msg, 16, pal.muted, false);
-                      e.setGravity(Gravity.CENTER);
-                      e.setPadding(dp(24), dp(56), dp(24), dp(24));
-                      listBox.addView(e, new LinearLayout.LayoutParams(MATCH, WRAP));
-                  }
+                  return row;
               }
 
-              /** এই বইয়ের সারিটি খুঁজে দেয় (সরে যাওয়ার অ্যানিমেশনের জন্য)। */
-              private View findRow(Store.Book b) {
+              /** একটি ফোল্ডারের সারি: বইয়ের সারির হুবহু একই চেহারা, কিন্তু চাপলে ভিতরের পাতা খোলে। */
+              private View folderRow(final Store.Folder f) {
+                  FrameLayout row = new FrameLayout(this);
+                  row.setBackground(pal.bookBox(this, 14));
+                  row.setTag(f.id);
+                  TextView t = Palette.tv(this, f.name, 16, pal.text, true);
+                  t.setPadding(dp(16), dp(16), dp(16), dp(16));
+                  row.addView(t, new FrameLayout.LayoutParams(MATCH, WRAP));
+                  if (SHOW_FOLDER_ICON) {
+                      FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.END | Gravity.CENTER_VERTICAL);
+                      ip.rightMargin = dp(16);
+                      row.addView(new IconView(this, IconView.FOLDER, pal.muted), ip);
+                  }
+                  row.setOnClickListener(v -> openFolder(f));
+                  if (!editing) {
+                      row.setOnLongClickListener(v -> {
+                          folderMenu(f);
+                          return true;
+                      });
+                  }
+                  return row;
+              }
+
+              // ------------------------------------------------------------ ফোল্ডারের ভিতরের পাতা
+
+              /** ফোল্ডারের ভিতরে থাকলে ওপরে ফেরার বোতাম ও ফোল্ডারের পথ (বাইরের › ভিতরের) দেখায়; বাইরে থাকলে লুকায়। */
+              private void renderFolderBar() {
+                  folderBar.removeAllViews();
+                  Store.Folder cur = store.folder(curFolder);
+                  if (cur == null) {
+                      folderBar.setVisibility(View.GONE);
+                      return;
+                  }
+                  folderBar.setVisibility(View.VISIBLE);
+                  folderBar.addView(pal.iconButton(this, IconView.BACK, Lang.t("Back", "ফিরে যান"), v -> goUpFolder()),
+                          new LinearLayout.LayoutParams(dp(36), dp(36)));
+                  StringBuilder sb = new StringBuilder();
+                  for (Store.Folder p : store.folderPath(cur.id)) {
+                      if (sb.length() > 0) {
+                          sb.append(" › ");
+                      }
+                      sb.append(p.name);
+                  }
+                  TextView name = Palette.tv(this, sb.toString(), 16, pal.text, true);
+                  name.setSingleLine(true);
+                  name.setEllipsize(TextUtils.TruncateAt.START);
+                  name.setPadding(dp(12), 0, 0, 0);
+                  folderBar.addView(name, new LinearLayout.LayoutParams(0, WRAP, 1f));
+              }
+
+              private void openFolder(Store.Folder f) {
+                  curFolder = f.id;
+                  picked.clear();
+                  renderBooks();
+                  slideList(1);
+              }
+
+              /** এক ধাপ বাইরে: বাইরের ফোল্ডারে, বা বিভাগের সবার ওপরের পাতায়। */
+              private void goUpFolder() {
+                  Store.Folder f = store.folder(curFolder);
+                  curFolder = f == null ? "" : f.parent;
+                  picked.clear();
+                  renderBooks();
+                  slideList(-1);
+              }
+
+              /** পাতা বদলের অ্যানিমেশন: dir = +১ হলে ডান দিক থেকে ঢোকে (ভিতরে যাওয়া), −১ হলে বাঁ দিক থেকে (বাইরে আসা)। */
+              private void slideList(int dir) {
+                  listScroll.scrollTo(0, 0);
+                  listBox.animate().cancel();
+                  listBox.setTranslationY(0f);
+                  listBox.setAlpha(0f);
+                  listBox.setTranslationX(dir * dp(48));
+                  listBox.animate().alpha(1f).translationX(0f).setDuration(240).start();
+              }
+
+              /** এই সারিটি খুঁজে দেয় (সরে যাওয়ার অ্যানিমেশনের জন্য)। id = বই বা ফোল্ডারের id। */
+              private View findRow(String id) {
                   for (int i = 0; i < listBox.getChildCount(); i++) {
                       View v = listBox.getChildAt(i);
-                      if (b.id.equals(v.getTag())) {
+                      if (id.equals(v.getTag())) {
                           return v;
                       }
                   }
@@ -1475,12 +1709,20 @@ jobs:
                           });
               }
 
-              /** “নতুন বিভাগ” চেপে ধরলে আসে: বিভাগের ভিতরে নতুন বিভাগ (নেস্টেড) বানানোর অপশন। */
+              /** “নতুন বিভাগ” চেপে ধরলে আসে: বিভাগের ভিতরে নতুন বিভাগ (নেস্টেড) বা নতুন ফোল্ডার বানানোর অপশন। */
               private void showNestedMenu() {
                   Ui.choose(this, pal, IconView.FOLDER, Lang.t("New category", "নতুন বিভাগ"),
-                          new String[]{Lang.t("Create nested category", "নেস্টেড বিভাগ তৈরি করুন")},
-                          new int[]{IconView.FOLDER},
-                          which -> newNestedCategory());
+                          new String[]{
+                                  Lang.t("Create nested category", "নেস্টেড বিভাগ তৈরি করুন"),
+                                  Lang.t("Create nested folder", "নেস্টেড ফোল্ডার তৈরি করুন")},
+                          new int[]{IconView.FOLDER, IconView.FOLDER},
+                          which -> {
+                              if (which == 0) {
+                                  newNestedCategory();
+                              } else {
+                                  newNestedFolder();
+                              }
+                          });
               }
 
               /** এখন খোলা বিভাগের ভিতরে নতুন বিভাগ বানায়; এরপর সেটিতেই বই যোগ করা যাবে। */
@@ -1501,11 +1743,36 @@ jobs:
                           });
               }
 
+              /**
+               * এখন খোলা বিভাগের ভিতরে নতুন ফোল্ডার বানায়; ফোল্ডারের ভিতরের পাতায় থাকলে ওই ফোল্ডারের ভিতরে।
+               * ফোল্ডার তালিকায় বইয়ের মতো দেখায়, চাপলে ভিতরে আরেকটি পাতা খোলে (সেখানে বই রাখা যায়)।
+               */
+              private void newNestedFolder() {
+                  final Store.Cat cat = store.cat(sel);
+                  if (cat == null) {
+                      newCategory(Lang.t("Create a category first. The folder will be made inside it.",
+                              "আগে একটি বিভাগ বানান, এর ভিতরেই ফোল্ডার হবে।"));
+                      return;
+                  }
+                  final Store.Folder cur = store.folder(curFolder);
+                  final String where = cur != null ? cur.name : cat.name;
+                  final String parentId = cur != null ? cur.id : "";
+                  Ui.input(this, pal, IconView.FOLDER, Lang.t("Nested folder", "নেস্টেড ফোল্ডার"),
+                          Lang.t("It will be created inside “" + where + "”.",
+                                  "“" + where + "” এর ভিতরে নতুন ফোল্ডার তৈরি হবে।"),
+                          Lang.t("e.g. Chapter 1", "যেমন: প্রথম অধ্যায়"),
+                          InputType.TYPE_CLASS_TEXT, Lang.t("Add", "যোগ করুন"), name -> {
+                              store.addFolder(name, cat.id, parentId);
+                              renderBooks();
+                              Ui.toast(this, pal, Lang.t("Folder created", "ফোল্ডার তৈরি হয়েছে"));
+                          });
+              }
+
               private void addBooks() {
                   if (store.cat(sel) == null) {
                       newCategory(Lang.t("Create a category first to keep your books in.", "বই রাখার জন্য আগে একটি বিভাগ বানান।"));
                   } else {
-                      pick(sel);
+                      pick(sel, curFolder);
                   }
               }
 
@@ -1523,7 +1790,7 @@ jobs:
                                           Lang.t("“" + b.title + "” will go to Trash first. You can restore it or delete it forever from Settings.",
                                                   "“" + b.title + "” আগে ট্র্যাশে যাবে। সেটিংস থেকে ট্র্যাশ দেখে ফিরিয়ে আনা বা চিরতরে মুছে ফেলা যাবে।"),
                                           Lang.t("Move to Trash", "ট্র্যাশে পাঠান"), Lang.t("Cancel", "থাক"), true, () -> {
-                                              Ui.slideOut(findRow(b), () -> {
+                                              Ui.slideOut(findRow(b.id), () -> {
                                                   store.trash(b);
                                                   renderBooks();
                                                   Ui.toast(this, pal, Lang.t("Moved to Trash", "ট্র্যাশে পাঠানো হয়েছে"));
@@ -1544,25 +1811,170 @@ jobs:
                           });
               }
 
-              private void moveBook(final Store.Book b) {
-                  final ArrayList<Store.Cat> others = new ArrayList<Store.Cat>();
-                  for (Store.Cat c : store.cats) {
-                      if (!c.id.equals(b.cat)) {
-                          others.add(c);
-                      }
-                  }
-                  if (others.isEmpty()) {
-                      Ui.toast(this, pal, Lang.t("No other category", "আর কোনো বিভাগ নেই"), Ui.INFO);
+              /** চেপে ধরা বিভাগের মেনু: নাম বদলান / মুছুন। */
+              private void catMenu(final Store.Cat c) {
+                  Ui.choose(this, pal, IconView.FOLDER, c.name,
+                          new String[]{Lang.t("Rename", "নাম বদলান"), Lang.t("Delete", "মুছুন")},
+                          new int[]{IconView.PENCIL, IconView.TRASH},
+                          which -> {
+                              if (which == 0) {
+                                  renameCat(c);
+                              } else {
+                                  confirmDeleteCat(c);
+                              }
+                          });
+              }
+
+              private void renameCat(final Store.Cat c) {
+                  Ui.input(this, pal, IconView.PENCIL, Lang.t("Rename category", "বিভাগের নাম বদলান"), null,
+                          Lang.t("Category name", "বিভাগের নাম"),
+                          InputType.TYPE_CLASS_TEXT, Lang.t("Save", "সেভ করুন"), c.name, name -> {
+                              c.name = name;
+                              store.save();
+                              renderChips();
+                              renderBooks();
+                              Ui.toast(this, pal, Lang.t("Name changed", "নাম বদলানো হয়েছে"));
+                          });
+              }
+
+              /** চেপে ধরা ফোল্ডারের মেনু: নাম বদলান / মুছুন। */
+              private void folderMenu(final Store.Folder f) {
+                  Ui.choose(this, pal, IconView.FOLDER, f.name,
+                          new String[]{Lang.t("Rename", "নাম বদলান"), Lang.t("Delete", "মুছুন")},
+                          new int[]{IconView.PENCIL, IconView.TRASH},
+                          which -> {
+                              if (which == 0) {
+                                  renameFolder(f);
+                              } else {
+                                  confirmDeleteFolder(f);
+                              }
+                          });
+              }
+
+              private void renameFolder(final Store.Folder f) {
+                  Ui.input(this, pal, IconView.PENCIL, Lang.t("Rename folder", "ফোল্ডারের নাম বদলান"), null,
+                          Lang.t("Folder name", "ফোল্ডারের নাম"),
+                          InputType.TYPE_CLASS_TEXT, Lang.t("Save", "সেভ করুন"), f.name, name -> {
+                              f.name = name;
+                              store.save();
+                              renderBooks();
+                              Ui.toast(this, pal, Lang.t("Name changed", "নাম বদলানো হয়েছে"));
+                          });
+              }
+
+              private void confirmDeleteFolder(final Store.Folder f) {
+                  Ui.confirm(this, pal, IconView.FOLDER, Lang.t("Delete this folder?", "ফোল্ডার মুছবেন?"),
+                          Lang.t("The folder “" + f.name + "” and the folders inside it will be deleted, and all their books will go to Trash.",
+                                  "“" + f.name + "” ফোল্ডার ও এর ভিতরের সব ফোল্ডার মুছে যাবে আর সব বই ট্র্যাশে যাবে।"),
+                          Lang.t("Delete", "মুছুন"), Lang.t("Cancel", "থাক"), true, () -> {
+                              Ui.slideOut(findRow(f.id), () -> {
+                                  store.removeFolder(f);
+                                  renderBooks();
+                                  Ui.toast(this, pal, Lang.t("Moved to Trash", "ট্র্যাশে পাঠানো হয়েছে"));
+                              });
+                          });
+              }
+
+              // ------------------------------------------------------------ কোথায় নেবেন: ধাপে ধাপে বাছাই
+
+              /** বাছাই শেষে কোন বিভাগ ও কোন ফোল্ডারে (ফাঁকা = বিভাগের সবার ওপরের পাতা) যেতে হবে। */
+              private interface Dest {
+                  void picked(String cat, String folder);
+              }
+
+              /** প্রথমে শুধু মূল বিভাগগুলো; কোনোটার ভিতরে নেস্টেড বিভাগ বা ফোল্ডার থাকলে চাপার পর সেগুলো দেখায়। */
+              private void chooseDest(final Dest cb) {
+                  ArrayList<Store.Cat> top = store.children("");
+                  if (top.isEmpty()) {
+                      Ui.toast(this, pal, Lang.t("No category yet", "এখনো কোনো বিভাগ নেই"), Ui.INFO);
                       return;
                   }
-                  String[] names = new String[others.size()];
-                  for (int i = 0; i < names.length; i++) {
-                      names[i] = store.fullName(others.get(i));
+                  ArrayList<String> names = new ArrayList<String>();
+                  ArrayList<Integer> icons = new ArrayList<Integer>();
+                  ArrayList<Runnable> acts = new ArrayList<Runnable>();
+                  for (final Store.Cat c : top) {
+                      names.add(c.name);
+                      icons.add(IconView.FOLDER);
+                      acts.add(() -> enterCat(c, cb, () -> chooseDest(cb)));
                   }
-                  Ui.choose(this, pal, IconView.FOLDER, Lang.t("Move to which category?", "কোন বিভাগে নেবেন?"), names, null, idx -> {
-                      Ui.slideOut(findRow(b), () -> {
-                          b.cat = others.get(idx).id;
-                          store.save();
+                  destList(Lang.t("Move to which category?", "কোন বিভাগে নেবেন?"), names, icons, acts);
+              }
+
+              /**
+               * একটি বিভাগ চাপার পর: ভিতরে কিছু না থাকলে সঙ্গে সঙ্গে সেটিই বাছা হয়।
+               * থাকলে প্রথমে এই বিভাগটি নিজে, তারপর এর নেস্টেড বিভাগ ও ফোল্ডার, শেষে "ফিরে যান"।
+               */
+              private void enterCat(final Store.Cat c, final Dest cb, final Runnable back) {
+                  ArrayList<Store.Cat> kids = store.children(c.id);
+                  ArrayList<Store.Folder> folders = store.foldersIn(c.id, "");
+                  if (kids.isEmpty() && folders.isEmpty()) {
+                      cb.picked(c.id, "");
+                      return;
+                  }
+                  ArrayList<String> names = new ArrayList<String>();
+                  ArrayList<Integer> icons = new ArrayList<Integer>();
+                  ArrayList<Runnable> acts = new ArrayList<Runnable>();
+                  names.add(c.name + Lang.t(" (this category)", " (এই বিভাগ)"));
+                  icons.add(IconView.FOLDER);
+                  acts.add(() -> cb.picked(c.id, ""));
+                  for (final Store.Cat k : kids) {
+                      names.add(k.name);
+                      icons.add(IconView.FOLDER);
+                      acts.add(() -> enterCat(k, cb, () -> enterCat(c, cb, back)));
+                  }
+                  for (final Store.Folder f : folders) {
+                      names.add(f.name);
+                      icons.add(IconView.BOOK);
+                      acts.add(() -> enterFolder(f, cb, () -> enterCat(c, cb, back)));
+                  }
+                  names.add(Lang.t("Back", "ফিরে যান"));
+                  icons.add(IconView.BACK);
+                  acts.add(back);
+                  destList(store.fullName(c), names, icons, acts);
+              }
+
+              /** একটি ফোল্ডার চাপার পর: ভিতরে আরও ফোল্ডার না থাকলে সেটিই বাছা হয়; থাকলে এটি নিজে ও ভিতরেরগুলো দেখায়। */
+              private void enterFolder(final Store.Folder f, final Dest cb, final Runnable back) {
+                  ArrayList<Store.Folder> subs = store.foldersIn(f.cat, f.id);
+                  if (subs.isEmpty()) {
+                      cb.picked(f.cat, f.id);
+                      return;
+                  }
+                  ArrayList<String> names = new ArrayList<String>();
+                  ArrayList<Integer> icons = new ArrayList<Integer>();
+                  ArrayList<Runnable> acts = new ArrayList<Runnable>();
+                  names.add(f.name + Lang.t(" (this folder)", " (এই ফোল্ডার)"));
+                  icons.add(IconView.BOOK);
+                  acts.add(() -> cb.picked(f.cat, f.id));
+                  for (final Store.Folder k : subs) {
+                      names.add(k.name);
+                      icons.add(IconView.BOOK);
+                      acts.add(() -> enterFolder(k, cb, () -> enterFolder(f, cb, back)));
+                  }
+                  names.add(Lang.t("Back", "ফিরে যান"));
+                  icons.add(IconView.BACK);
+                  acts.add(back);
+                  destList(f.name, names, icons, acts);
+              }
+
+              private void destList(String title, ArrayList<String> names, ArrayList<Integer> icons, final ArrayList<Runnable> acts) {
+                  int[] ic = new int[icons.size()];
+                  for (int i = 0; i < ic.length; i++) {
+                      ic[i] = icons.get(i);
+                  }
+                  Ui.choose(this, pal, IconView.FOLDER, title, names.toArray(new String[0]), ic, idx -> acts.get(idx).run());
+              }
+
+              private void moveBook(final Store.Book b) {
+                  chooseDest((cat, folder) -> {
+                      if (b.cat.equals(cat) && b.folder.equals(folder)) {
+                          Ui.toast(this, pal, Lang.t("The book is already here", "বইটি এখানেই আছে"), Ui.INFO);
+                          return;
+                      }
+                      Ui.slideOut(findRow(b.id), () -> {
+                          ArrayList<Store.Book> one = new ArrayList<Store.Book>();
+                          one.add(b);
+                          store.moveBooks(one, cat, folder);
                           renderBooks();
                       });
                   });
@@ -1601,8 +2013,9 @@ jobs:
               // ৪) বই বাছাই ও কপি
               // =====================================================================
 
-              private void pick(String cat) {
+              private void pick(String cat, String folder) {
                   pendingCat = cat;
+                  pendingFolder = folder;
                   Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                   i.addCategory(Intent.CATEGORY_OPENABLE);
                   i.setType("application/pdf");
@@ -1626,7 +2039,7 @@ jobs:
                       uris.add(data.getData());
                   }
                   if (!uris.isEmpty()) {
-                      startImport(uris, pendingCat);
+                      startImport(uris, pendingCat, pendingFolder);
                   }
               }
 
@@ -1634,7 +2047,7 @@ jobs:
                * বইগুলো একে একে অ্যাপের নিজস্ব ফোল্ডারে কপি করে, তারপর প্রতিটি বইয়ের পৃষ্ঠার মাপ মেপে রাখে।
                * মাপ এখনই মেপে রাখা হয় বলে পরে বই খোলার সময় আর অপেক্ষা করতে হয় না (PageSizes দেখুন)।
                */
-              private void startImport(final ArrayList<Uri> uris, final String cat) {
+              private void startImport(final ArrayList<Uri> uris, final String cat, final String folder) {
                   final Ui.Prog pd = Ui.progress(this, pal, Lang.t("Adding books", "বই যোগ হচ্ছে"));
                   busy = true;
 
@@ -1645,7 +2058,7 @@ jobs:
                           Uri u = uris.get(i);
                           String name = clean(queryName(u));
                           final String head = "(" + Palette.bn(i + 1) + "/" + Palette.bn(uris.size()) + ") " + name;
-                          final Store.Book b = store.newBook(name, cat);
+                          final Store.Book b = store.newBook(name, cat, folder);
                           runOnUiThread(() -> pd.set(head, 0));
                           File out = new File(b.file);
                           if (copy(u, out, pd, head)) {
@@ -1671,11 +2084,12 @@ jobs:
                       final int ok = added.size();
                       final int bad = failed;
                       runOnUiThread(() -> {
-                          store.books.addAll(added);
-                          store.save();
+                          store.addImported(added);
                           busy = false;
                           pd.dismiss();
                           select(cat);
+                          curFolder = folder;   // বই যে ফোল্ডারে যোগ হলো সেই পাতাই দেখায়
+                          renderBooks();
                           String m = "";
                           if (ok > 0) {
                               m = Lang.t(Palette.bn(ok) + (ok == 1 ? " book added. " : " books added. "),
@@ -1767,7 +2181,242 @@ jobs:
                   }
                   return s.replace('_', ' ').trim();
               }
+
+              // =====================================================================
+              // ৫) এডিট: বই, ফোল্ডার ও বিভাগ সাজানো; সিলেক্ট করে একসাথে সরানো বা মোছা
+              // =====================================================================
+              // সাজানো, সরানো আর মোছা সঙ্গে সঙ্গে সেভ হয়। ✓ চাপলে সেভ করা অবস্থাই থাকে;
+              // ✕ চাপলে এডিট শুরুর সময়ের কপিতে (editSnap) ফিরে যায়, মানে এডিটে করা সব বদল বাতিল।
+
+              private void enterEdit() {
+                  editing = true;
+                  selecting = false;
+                  picked.clear();
+                  editSnap = store.snapshot();
+                  if (homeBuilt) {
+                      renderHead();
+                      renderChips();
+                      renderBooks();
+                  }
+              }
+
+              private void exitEdit() {
+                  editing = false;
+                  selecting = false;
+                  picked.clear();
+                  editSnap = "";
+                  ensureSel();
+                  renderHead();
+                  renderChips();
+                  renderBooks();
+              }
+
+              /** keep = true: ✓ (রেখে দিন); false: ✕ (বাতিল; কিছু বদলে থাকলে আগে জিজ্ঞেস করে)। */
+              private void finishEdit(boolean keep) {
+                  if (keep) {
+                      exitEdit();
+                      Ui.toast(this, pal, Lang.t("Saved", "সেভ হয়েছে"));
+                  } else if (store.snapshot().equals(editSnap)) {
+                      exitEdit();
+                  } else {
+                      Ui.confirm(this, pal, IconView.WARN, Lang.t("Cancel changes?", "বদল বাতিল করবেন?"),
+                              Lang.t("Everything you changed while editing will go back to how it was.",
+                                      "এডিটে যা যা বদলেছেন সব আগের অবস্থায় ফিরে যাবে।"),
+                              Lang.t("Cancel changes", "বাতিল করুন"), Lang.t("Keep editing", "চালিয়ে যান"), true, () -> {
+                                  store.restoreSnapshot(editSnap);
+                                  exitEdit();
+                                  Ui.toast(this, pal, Lang.t("Changes cancelled", "বদল বাতিল হয়েছে"), Ui.INFO);
+                              });
+                  }
+              }
+
+              // ------------------------------------------------------------ সিলেক্ট
+
+              private void toggleSelect() {
+                  selecting = !selecting;
+                  picked.clear();
+                  renderBooks();
+              }
+
+              /** এই পাতার সব বই বাছা; সবগুলো আগেই বাছা থাকলে সব বাদ। */
+              private void toggleAll() {
+                  int books = 0;
+                  int on = 0;
+                  for (Object o : shown) {
+                      if (o instanceof Store.Book) {
+                          books++;
+                          if (picked.contains(((Store.Book) o).id)) {
+                              on++;
+                          }
+                      }
+                  }
+                  if (books == 0) {
+                      return;
+                  }
+                  picked.clear();
+                  if (on < books) {
+                      for (Object o : shown) {
+                          if (o instanceof Store.Book) {
+                              picked.add(((Store.Book) o).id);
+                          }
+                      }
+                  }
+                  for (int i = 0; i < listBox.getChildCount(); i++) {
+                      View v = listBox.getChildAt(i);
+                      if (v.getTag() instanceof String && v instanceof FrameLayout && ((FrameLayout) v).getChildCount() > 1) {
+                          paintPick(v, picked.contains((String) v.getTag()));
+                      }
+                  }
+                  renderEditBar();
+              }
+
+              private void togglePick(String id, View row) {
+                  boolean on = !picked.contains(id);
+                  if (on) {
+                      picked.add(id);
+                  } else {
+                      picked.remove(id);
+                  }
+                  paintPick(row, on);
+                  renderEditBar();
+              }
+
+              /** সিলেক্টের গোল চিহ্ন (ডান পাশে); ভিতরের ✓ বাছা হলে দেখা যায়। */
+              private View pickMark() {
+                  FrameLayout m = new FrameLayout(this);
+                  m.addView(new IconView(this, IconView.CHECK, pal.dark ? pal.bg : pal.onAccent),
+                          new FrameLayout.LayoutParams(MATCH, MATCH));
+                  return m;
+              }
+
+              private FrameLayout.LayoutParams markParams() {
+                  FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(26), dp(26), Gravity.END | Gravity.CENTER_VERTICAL);
+                  lp.rightMargin = dp(16);
+                  return lp;
+              }
+
+              /** বাছা বইয়ের সারিতে মোটা রেখা আর ভরা গোল ✓; না বাছা হলে সাধারণ চেহারা ও ফাঁকা গোল। */
+              private void paintPick(View row, boolean on) {
+                  int hi = pal.dark ? pal.text : pal.accent;
+                  GradientDrawable box = new GradientDrawable();
+                  box.setColor(pal.card);
+                  box.setCornerRadius(dp(14));
+                  box.setStroke(dp(2), hi);
+                  row.setBackground(on ? box : pal.bookBox(this, 14));
+
+                  ViewGroup g = (ViewGroup) row;
+                  View mark = g.getChildAt(1);
+                  GradientDrawable ring = new GradientDrawable();
+                  ring.setShape(GradientDrawable.OVAL);
+                  ring.setColor(on ? hi : 0);
+                  ring.setStroke(dp(2), on ? hi : pal.muted);
+                  mark.setBackground(ring);
+                  ((ViewGroup) mark).getChildAt(0).setVisibility(on ? View.VISIBLE : View.INVISIBLE);
+              }
+
+              /** এডিটের বার: "সিলেক্ট" বোতাম; সিলেক্ট চালু থাকলে "সব", বাছা বইয়ের সংখ্যা, আর বই বাছা থাকলে "সরান" ও "মুছুন"। */
+              private void renderEditBar() {
+                  editBar.removeAllViews();
+                  editBar.setVisibility(editing ? View.VISIBLE : View.GONE);
+                  if (!editing) {
+                      return;
+                  }
+                  LinearLayout top = new LinearLayout(this);
+                  top.setGravity(Gravity.CENTER_VERTICAL);
+                  TextView select = Ui.button(this, pal, Lang.t("Select", "সিলেক্ট"), selecting ? 1 : 0);
+                  select.setOnClickListener(v -> toggleSelect());
+                  top.addView(select, new LinearLayout.LayoutParams(WRAP, WRAP));
+                  if (selecting) {
+                      TextView all = Ui.button(this, pal, Lang.t("All", "সব"), 0);
+                      all.setOnClickListener(v -> toggleAll());
+                      LinearLayout.LayoutParams allLp = new LinearLayout.LayoutParams(WRAP, WRAP);
+                      allLp.leftMargin = dp(8);
+                      top.addView(all, allLp);
+                      TextView count = Palette.tv(this, Lang.t(Palette.bn(picked.size()) + " selected",
+                              Palette.bn(picked.size()) + " টি বাছা হয়েছে"), 14, pal.muted, false);
+                      count.setPadding(dp(12), 0, 0, 0);
+                      top.addView(count, new LinearLayout.LayoutParams(0, WRAP, 1f));
+                  } else {
+                      TextView hint = Palette.tv(this, Lang.t("Hold and drag to arrange", "চেপে ধরে টেনে সাজান"), 13, pal.muted, false);
+                      hint.setPadding(dp(12), 0, 0, 0);
+                      top.addView(hint, new LinearLayout.LayoutParams(0, WRAP, 1f));
+                  }
+                  editBar.addView(top, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+                  if (selecting && !picked.isEmpty()) {
+                      LinearLayout acts = new LinearLayout(this);
+                      TextView move = Ui.button(this, pal, Lang.t("Move to another category", "অন্য বিভাগে নিন"), 1);
+                      move.setOnClickListener(v -> moveSelected());
+                      TextView del = Ui.button(this, pal, Lang.t("Delete", "মুছুন"), 2);
+                      del.setOnClickListener(v -> deleteSelected());
+                      LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, WRAP, 2f);
+                      l1.rightMargin = dp(6);
+                      LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(0, WRAP, 1f);
+                      l2.leftMargin = dp(6);
+                      acts.addView(move, l1);
+                      acts.addView(del, l2);
+                      LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(MATCH, WRAP);
+                      al.topMargin = dp(8);
+                      editBar.addView(acts, al);
+                  }
+              }
+
+              /** বাছা বইগুলো (এই পাতার, সাজানো ক্রমে)। */
+              private ArrayList<Store.Book> pickedBooks() {
+                  ArrayList<Store.Book> r = new ArrayList<Store.Book>();
+                  for (Object o : shown) {
+                      if (o instanceof Store.Book && picked.contains(((Store.Book) o).id)) {
+                          r.add((Store.Book) o);
+                      }
+                  }
+                  return r;
+              }
+
+              /** বাছা সব বই একসাথে অন্য বিভাগ বা ফোল্ডারে নেয় (বাছাইয়ের ধাপগুলো এক বইয়ের মতোই)। */
+              private void moveSelected() {
+                  final ArrayList<Store.Book> list = pickedBooks();
+                  if (list.isEmpty()) {
+                      return;
+                  }
+                  chooseDest((cat, folder) -> {
+                      // যে বই আগে থেকেই ওই জায়গায় আছে সেগুলো বাদ; বাকিগুলো সরে
+                      final ArrayList<Store.Book> go = new ArrayList<Store.Book>();
+                      for (Store.Book b : list) {
+                          if (!(b.cat.equals(cat) && b.folder.equals(folder))) {
+                              go.add(b);
+                          }
+                      }
+                      if (go.isEmpty()) {
+                          Ui.toast(this, pal, Lang.t("The books are already here", "বইগুলো এখানেই আছে"), Ui.INFO);
+                          return;
+                      }
+                      store.moveBooks(go, cat, folder);
+                      picked.clear();
+                      renderBooks();
+                      Ui.toast(this, pal, Lang.t(Palette.bn(go.size()) + (go.size() == 1 ? " book moved" : " books moved"),
+                              Palette.bn(go.size()) + " টি বই সরানো হয়েছে"));
+                  });
+              }
+
+              /** বাছা সব বই একসাথে ট্র্যাশে পাঠায় (একটি বই মোছার মতোই, ট্র্যাশ থেকে ফেরানো যায়)। */
+              private void deleteSelected() {
+                  final ArrayList<Store.Book> list = pickedBooks();
+                  if (list.isEmpty()) {
+                      return;
+                  }
+                  final int n = list.size();
+                  Ui.confirm(this, pal, IconView.BOOK, Lang.t("Delete selected books?", "বাছা বইগুলো মুছবেন?"),
+                          Lang.t(Palette.bn(n) + (n == 1 ? " book" : " books") + " will go to Trash first. You can restore or delete them forever from Settings.",
+                                  Palette.bn(n) + " টি বই আগে ট্র্যাশে যাবে। সেটিংস থেকে ট্র্যাশ দেখে ফিরিয়ে আনা বা চিরতরে মুছে ফেলা যাবে।"),
+                          Lang.t("Move to Trash", "ট্র্যাশে পাঠান"), Lang.t("Cancel", "থাক"), true, () -> {
+                              store.trashAll(list);
+                              picked.clear();
+                              renderBooks();
+                              Ui.toast(this, pal, Lang.t("Moved to Trash", "ট্র্যাশে পাঠানো হয়েছে"));
+                          });
+              }
           }
+
           BOIGHOR_EOF
           cat > app/src/main/java/com/boighor/app/PageSizes.java <<'BOIGHOR_EOF'
           package com.boighor.app;
@@ -2028,9 +2677,14 @@ jobs:
 
               /** গোল-কোণা ছোট আইকন বোতাম। */
               View iconButton(Context c, int kind, String desc, View.OnClickListener l) {
+                  return iconButton(c, kind, text, desc, l);
+              }
+
+              /** একই বোতাম, তবে আইকনের রং নিজে বেছে দেওয়া যায় (এডিটের সবুজ ✓ আর লাল ✕)। */
+              View iconButton(Context c, int kind, int iconColor, String desc, View.OnClickListener l) {
                   FrameLayout f = new FrameLayout(c);
                   f.setBackground(box(c, card, line, 12));
-                  f.addView(new IconView(c, kind, text),
+                  f.addView(new IconView(c, kind, iconColor),
                           new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                                   FrameLayout.LayoutParams.MATCH_PARENT));
                   f.setContentDescription(desc);
@@ -3600,6 +4254,266 @@ jobs:
               }
           }
           BOIGHOR_EOF
+          cat > app/src/main/java/com/boighor/app/Reorder.java <<'BOIGHOR_EOF'
+          package com.boighor.app;
+
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.widget.LinearLayout;
+
+          /**
+           * চেপে ধরে টেনে তালিকার ক্রম বদলানো (এডিট অবস্থায়: বই ও ফোল্ডার ওপর-নিচে, বিভাগ ডানে-বাঁয়ে)।
+           *
+           * কীভাবে কাজ করে: একটি সারি চেপে ধরলে সেটি আঙুলের সঙ্গে সঙ্গে চলে, বাকিগুলো জায়গা ছেড়ে সরে যায়।
+           * আঙুল তুললে onMoved(আগের জায়গা, নতুন জায়গা) ডাকা হয়; ক্রম সেভ করা আর পর্দা নতুন করে সাজানো ডাকার কাজ।
+           * তালিকার কিনারার কাছে আঙুল নিলে তালিকা নিজে নিজে স্ক্রল করে।
+           *
+           * ব্যবহার: Reorder.attach(সারির বাক্স, তার স্ক্রল, ওপর-নিচ কিনা, (from, to) -> ...);
+           * সারিগুলো আগে বাক্সে বসিয়ে তারপর attach ডাকতে হয় (সারি নতুন করে সাজালে আবার attach করতে হয়)।
+           */
+          final class Reorder {
+
+              /** টানা শেষে ডাকা হয়: from = আগে কততম ছিল, to = এখন কততম হলো (০ থেকে গোনা)। */
+              interface Moved {
+                  void onMoved(int from, int to);
+              }
+
+              /** এখন টানা চলছে কিনা (তখন বিভাগ বদলের ডানে-বাঁয়ে সোয়াইপ বন্ধ থাকে)। */
+              static boolean active = false;
+
+              private final LinearLayout box;      // যে বাক্সের ভিতরে সারিগুলো আছে
+              private final View scroller;         // বাক্সটি যে স্ক্রলের ভিতরে (ScrollView বা HorizontalScrollView)
+              private final boolean vertical;      // true = ওপর-নিচে টানা, false = ডানে-বাঁয়ে
+              private final Moved moved;
+              private final Handler handler = new Handler(Looper.getMainLooper());
+
+              private View drag;                   // এখন যে সারি টানা হচ্ছে (null = কিছু টানা হচ্ছে না)
+              private int from;
+              private int to;
+              private int[] pos;                   // প্রতিটি সারির শুরুর জায়গা (টানা শুরুর সময়ে)
+              private int[] size;                  // প্রতিটি সারির দখল করা জায়গা (ফাঁকসহ)
+              private float startRaw;              // টানা শুরুর সময়ে আঙুলের জায়গা (পর্দায়)
+              private int startScroll;             // টানা শুরুর সময়ে স্ক্রলের অবস্থান
+              private float lastRaw;               // আঙুলের শেষ জায়গা
+              private boolean scrolling;           // নিজে নিজে স্ক্রল চলছে কিনা
+
+              private Reorder(LinearLayout box, View scroller, boolean vertical, Moved moved) {
+                  this.box = box;
+                  this.scroller = scroller;
+                  this.vertical = vertical;
+                  this.moved = moved;
+              }
+
+              static void attach(LinearLayout box, View scroller, boolean vertical, Moved moved) {
+                  new Reorder(box, scroller, vertical, moved).bind();
+              }
+
+              private int dp(int v) {
+                  return Palette.dp(box.getContext(), v);
+              }
+
+              private void bind() {
+                  for (int i = 0; i < box.getChildCount(); i++) {
+                      final View v = box.getChildAt(i);
+                      v.setOnTouchListener((x, ev) -> touch(ev));
+                      v.setOnLongClickListener(x -> {
+                          begin(v);
+                          return true;
+                      });
+                  }
+              }
+
+              private boolean touch(MotionEvent ev) {
+                  lastRaw = vertical ? ev.getRawY() : ev.getRawX();
+                  if (drag == null) {
+                      return false;   // টানা শুরু হয়নি: সারির নিজের কাজ (চাপা, চেপে ধরা) আগের মতো চলে
+                  }
+                  int a = ev.getActionMasked();
+                  if (a == MotionEvent.ACTION_MOVE) {
+                      update();
+                      autoScroll();
+                  } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                      finish(a == MotionEvent.ACTION_UP);
+                  }
+                  return true;
+              }
+
+              private int scrollNow() {
+                  return vertical ? scroller.getScrollY() : scroller.getScrollX();
+              }
+
+              /** চেপে ধরা শেষ হলে টানা শুরু: সারিগুলোর জায়গা মেপে রাখে। */
+              private void begin(View v) {
+                  int n = box.getChildCount();
+                  pos = new int[n];
+                  size = new int[n];
+                  from = -1;
+                  for (int i = 0; i < n; i++) {
+                      View c = box.getChildAt(i);
+                      LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) c.getLayoutParams();
+                      if (vertical) {
+                          pos[i] = c.getTop();
+                          size[i] = c.getHeight() + lp.topMargin + lp.bottomMargin;
+                      } else {
+                          pos[i] = c.getLeft();
+                          size[i] = c.getWidth() + lp.leftMargin + lp.rightMargin;
+                      }
+                      if (c == v) {
+                          from = i;
+                      }
+                  }
+                  if (from < 0) {
+                      return;
+                  }
+                  to = from;
+                  drag = v;
+                  active = true;
+                  startRaw = lastRaw;
+                  startScroll = scrollNow();
+                  v.getParent().requestDisallowInterceptTouchEvent(true);   // স্ক্রল যেন টান কেড়ে না নেয়
+                  v.setTranslationZ(dp(12));
+                  v.setScaleX(1.03f);
+                  v.setScaleY(1.03f);
+                  v.setAlpha(0.92f);
+                  autoScroll();
+              }
+
+              /** আঙুলের সঙ্গে সারি সরায়, আর বাকিগুলোকে জায়গা ছেড়ে দিতে সরায়। */
+              private void update() {
+                  int n = pos.length;
+                  float delta = (lastRaw - startRaw) + (scrollNow() - startScroll);
+                  float lo = pos[0] - pos[from];
+                  float hi = pos[n - 1] + size[n - 1] - size[from] - pos[from];
+                  delta = Math.max(lo, Math.min(hi, delta));
+                  shift(drag, delta);
+
+                  float center = pos[from] + delta + size[from] / 2f;
+                  int t = 0;
+                  for (int i = 0; i < n; i++) {
+                      if (i != from && pos[i] + size[i] / 2f < center) {
+                          t++;
+                      }
+                  }
+                  if (t == to) {
+                      return;
+                  }
+                  to = t;
+                  for (int i = 0; i < n; i++) {
+                      if (i == from) {
+                          continue;
+                      }
+                      float d = 0f;
+                      if (from < to && i > from && i <= to) {
+                          d = -size[from];
+                      } else if (from > to && i >= to && i < from) {
+                          d = size[from];
+                      }
+                      glide(box.getChildAt(i), d);
+                  }
+              }
+
+              private void shift(View v, float d) {
+                  if (vertical) {
+                      v.setTranslationY(d);
+                  } else {
+                      v.setTranslationX(d);
+                  }
+              }
+
+              private void glide(View v, float d) {
+                  if (vertical) {
+                      v.animate().translationY(d).setDuration(140).start();
+                  } else {
+                      v.animate().translationX(d).setDuration(140).start();
+                  }
+              }
+
+              // ------------------------------------------------------------ কিনারায় গেলে নিজে নিজে স্ক্রল
+
+              /** আঙুল তালিকার কিনারার কাছে থাকলে স্ক্রলের গতি (পিক্সেল); মাঝখানে থাকলে ০। */
+              private int edgeSpeed() {
+                  int[] loc = new int[2];
+                  scroller.getLocationOnScreen(loc);
+                  float lo = vertical ? loc[1] : loc[0];
+                  float hi = lo + (vertical ? scroller.getHeight() : scroller.getWidth());
+                  float zone = dp(72);
+                  float max = dp(12);
+                  if (lastRaw < lo + zone) {
+                      return -(int) (max * Math.min(1f, (lo + zone - lastRaw) / zone));
+                  }
+                  if (lastRaw > hi - zone) {
+                      return (int) (max * Math.min(1f, (lastRaw - (hi - zone)) / zone));
+                  }
+                  return 0;
+              }
+
+              private void autoScroll() {
+                  if (!scrolling && edgeSpeed() != 0) {
+                      scrolling = true;
+                      handler.post(tick);
+                  }
+              }
+
+              private final Runnable tick = new Runnable() {
+                  @Override
+                  public void run() {
+                      int sp = drag == null ? 0 : edgeSpeed();
+                      if (sp == 0) {
+                          scrolling = false;
+                          return;
+                      }
+                      if (vertical) {
+                          scroller.scrollBy(0, sp);
+                      } else {
+                          scroller.scrollBy(sp, 0);
+                      }
+                      update();
+                      handler.postDelayed(this, 16);
+                  }
+              };
+
+              // ------------------------------------------------------------ আঙুল তোলা
+
+              private void finish(boolean commit) {
+                  final View v = drag;
+                  final int f = from;
+                  final int t = to;
+                  drag = null;
+                  active = false;
+                  v.setPressed(false);
+                  if (commit && t != f) {
+                      // সারিটি নিজের নতুন জায়গায় বসে যায়, তারপর ক্রম সেভ হয়
+                      float off = 0f;
+                      if (t > f) {
+                          for (int i = f + 1; i <= t; i++) {
+                              off += size[i];
+                          }
+                      } else {
+                          for (int i = t; i < f; i++) {
+                              off -= size[i];
+                          }
+                      }
+                      if (vertical) {
+                          v.animate().translationY(off).setDuration(120).withEndAction(() -> moved.onMoved(f, t)).start();
+                      } else {
+                          v.animate().translationX(off).setDuration(120).withEndAction(() -> moved.onMoved(f, t)).start();
+                      }
+                  } else {
+                      // কিছু বদলায়নি: সবাই নিজের জায়গায় ফেরে
+                      for (int i = 0; i < box.getChildCount(); i++) {
+                          glide(box.getChildAt(i), 0f);
+                      }
+                      v.setTranslationZ(0f);
+                      v.setScaleX(1f);
+                      v.setScaleY(1f);
+                      v.setAlpha(1f);
+                  }
+              }
+          }
+
+          BOIGHOR_EOF
           cat > app/src/main/java/com/boighor/app/ReaderActivity.java <<'BOIGHOR_EOF'
           package com.boighor.app;
 
@@ -4307,6 +5221,7 @@ jobs:
           package com.boighor.app;
 
           import android.app.Activity;
+          import android.content.Intent;
           import android.os.Bundle;
           import android.view.Gravity;
           import android.view.View;
@@ -4319,7 +5234,8 @@ jobs:
           import java.util.ArrayList;
 
           /**
-           * সেটিংস: "গাঢ় থিম" সুইচ (থিম বদলানোর একমাত্র জায়গা), "ভাষা" (English / বাংলা) আর "ট্র্যাশ" (দেখা, ফিরিয়ে আনা, চিরতরে মোছা)।
+           * সেটিংস: "গাঢ় থিম" সুইচ (থিম বদলানোর একমাত্র জায়গা), "ভাষা" (English / বাংলা), "এডিট" (হোম পেজে বই ও বিভাগ সাজানো)
+           * আর "ট্র্যাশ" (দেখা, ফিরিয়ে আনা, চিরতরে মোছা)।
            * নতুন অপশন পরে showMenu()-তে যোগ করুন।
            *
            * সূচি:  ১) পর্দার কাঠামো   ২) সেটিংসের তালিকা   ৩) ভাষা বাছাই   ৪) ট্র্যাশ
@@ -4414,11 +5330,21 @@ jobs:
                   body.removeAllViews();
                   body.addView(themeRow());
                   body.addView(menuRow(Lang.t("Language", "ভাষা"), Lang.bn ? "বাংলা" : "English", v -> showLanguage()));
+                  body.addView(menuRow(Lang.t("Edit", "এডিট"), Lang.t("Arrange", "সাজান"), v -> openEdit()));
                   int n = store.trashList().size();
                   body.addView(menuRow(Lang.t("Trash", "ট্র্যাশ"),
                           n == 0 ? Lang.t("Empty", "খালি")
                                   : Lang.t(Palette.bn(n) + (n == 1 ? " book" : " books"), Palette.bn(n) + " টি বই"),
                           v -> showTrash()));
+              }
+
+              /** হোম পেজে ফিরে গিয়ে এডিট অবস্থা চালু করে (সেখানে বই ও বিভাগ সাজানো, সিলেক্ট করে সরানো বা মোছা যায়)। */
+              private void openEdit() {
+                  Intent i = new Intent(this, MainActivity.class);
+                  i.putExtra("edit", true);
+                  i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                  startActivity(i);
+                  finish();
               }
 
               /** গাঢ় থিমের সুইচ (নিজের বানানো)। চাপলে সঙ্গে সঙ্গে থিম বদলে যায়। */
@@ -4696,11 +5622,25 @@ jobs:
                   String parent = "";     // যে বিভাগের ভিতরে আছে তার id; ফাঁকা = সবার ওপরের (মূল) বিভাগ
               }
 
+              /**
+               * বিভাগের ভিতরের ফোল্ডার: তালিকায় বইয়ের সারির মতোই দেখায়, কিন্তু চাপলে বই না খুলে ভিতরে আরেকটি পাতা খোলে।
+               * সেই পাতায় বই আর আরও ফোল্ডার রাখা যায়।
+               */
+              static final class Folder {
+                  String id;
+                  String name;
+                  String cat = "";        // যে বিভাগের ভিতরে আছে তার id
+                  String parent = "";     // যে ফোল্ডারের ভিতরে আছে তার id; ফাঁকা = বিভাগের সবার ওপরের পাতা
+                  int ord;                // তালিকায় সাজানোর ক্রম (ছোট সংখ্যা আগে; ফোল্ডার ও বই একসঙ্গে)
+              }
+
               static final class Book {
                   String id;
                   String title;
                   String file;
-                  String cat = "";        // বিভাগের id
+                  String cat = "";        // বিভাগের id (ফোল্ডারে থাকলেও এটা বিভাগেরই id)
+                  String folder = "";     // যে ফোল্ডারের ভিতরে আছে তার id; ফাঁকা = বিভাগের সবার ওপরের পাতা
+                  int ord;                // তালিকায় সাজানোর ক্রম (ছোট সংখ্যা আগে)
                   int last;               // শেষ কোন পৃষ্ঠা পর্যন্ত পড়া (০ থেকে শুরু)
                   boolean trashed;        // ট্র্যাশে আছে কিনা
                   long trashedAt;         // কখন ট্র্যাশে গেছে
@@ -4717,6 +5657,7 @@ jobs:
               }
 
               final ArrayList<Cat> cats = new ArrayList<Cat>();
+              final ArrayList<Folder> folders = new ArrayList<Folder>();
               final ArrayList<Book> books = new ArrayList<Book>();
               private final Context ctx;
 
@@ -4850,17 +5791,204 @@ jobs:
                           b.catName = c.name;
                       }
                   }
+                  for (int i = folders.size() - 1; i >= 0; i--) {
+                      if (folders.get(i).cat.equals(c.id)) {
+                          folders.remove(i);
+                      }
+                  }
                   cats.remove(c);
+              }
+
+              /** sibling বিভাগগুলোর ক্রম বদলায়: ids = একই স্তরের বিভাগের id, নতুন ক্রমে (এডিটে টেনে সাজানোর পর)। */
+              void reorderCats(ArrayList<String> ids) {
+                  ArrayList<Cat> moved = new ArrayList<Cat>();
+                  for (String id : ids) {
+                      Cat c = cat(id);
+                      if (c != null) {
+                          moved.add(c);
+                      }
+                  }
+                  ArrayList<Integer> slots = new ArrayList<Integer>();
+                  for (int i = 0; i < cats.size(); i++) {
+                      if (moved.contains(cats.get(i))) {
+                          slots.add(i);
+                      }
+                  }
+                  if (slots.size() != moved.size()) {
+                      return;
+                  }
+                  for (int i = 0; i < slots.size(); i++) {
+                      cats.set(slots.get(i), moved.get(i));
+                  }
+                  save();
+              }
+
+              // ------------------------------------------------------------ ফোল্ডার
+
+              /** catId বিভাগের ভিতরে নতুন ফোল্ডার; parentId ফাঁকা হলে বিভাগের সবার ওপরের পাতায়, নইলে ওই ফোল্ডারের ভিতরে। */
+              Folder addFolder(String name, String catId, String parentId) {
+                  Folder f = new Folder();
+                  f.id = newId();
+                  f.name = name;
+                  f.cat = catId;
+                  f.parent = parentId == null ? "" : parentId;
+                  f.ord = nextOrd(f.cat, f.parent);
+                  folders.add(f);
+                  save();
+                  return f;
+              }
+
+              Folder folder(String id) {
+                  if (id == null || id.isEmpty()) {
+                      return null;
+                  }
+                  for (Folder f : folders) {
+                      if (f.id.equals(id)) {
+                          return f;
+                      }
+                  }
+                  return null;
+              }
+
+              /** একটি পাতার (বিভাগের সবার ওপরের পাতা বা কোনো ফোল্ডারের) সরাসরি ভিতরের ফোল্ডারগুলো। */
+              ArrayList<Folder> foldersIn(String catId, String parentId) {
+                  ArrayList<Folder> r = new ArrayList<Folder>();
+                  String pid = parentId == null ? "" : parentId;
+                  for (Folder f : folders) {
+                      if (f.cat.equals(catId) && f.parent.equals(pid)) {
+                          r.add(f);
+                      }
+                  }
+                  return r;
+              }
+
+              /** সবার বাইরের ফোল্ডার থেকে শুরু করে এই ফোল্ডার পর্যন্ত পথ। */
+              ArrayList<Folder> folderPath(String id) {
+                  ArrayList<Folder> r = new ArrayList<Folder>();
+                  Folder f = folder(id);
+                  while (f != null && r.size() < 50) {
+                      r.add(0, f);
+                      f = folder(f.parent);
+                  }
+                  return r;
+              }
+
+              /** ফোল্ডার মুছলে ভিতরের সব ফোল্ডার মুছে যায়, আর সব বই ট্র্যাশে যায়। */
+              void removeFolder(Folder f) {
+                  removeFolderTree(f, System.currentTimeMillis());
+                  save();
+              }
+
+              private void removeFolderTree(Folder f, long now) {
+                  for (Folder k : foldersIn(f.cat, f.id)) {
+                      removeFolderTree(k, now);
+                  }
+                  Cat c = cat(f.cat);
+                  for (Book b : books) {
+                      if (!b.trashed && b.folder.equals(f.id)) {
+                          b.trashed = true;
+                          b.trashedAt = now;
+                          b.catName = c != null ? c.name : "";
+                      }
+                  }
+                  folders.remove(f);
+              }
+
+              // ------------------------------------------------------------ পাতার ভিতরের সাজানো
+
+              /** একটি পাতার ফোল্ডার ও বই (ট্র্যাশে নেই এমন), সাজানো ক্রমে। উপাদান: Folder বা Book। */
+              ArrayList<Object> items(String catId, String folderId) {
+                  ArrayList<Object> r = new ArrayList<Object>();
+                  String fid = folderId == null ? "" : folderId;
+                  for (Folder f : folders) {
+                      if (f.cat.equals(catId) && f.parent.equals(fid)) {
+                          r.add(f);
+                      }
+                  }
+                  for (Book b : books) {
+                      if (!b.trashed && b.cat.equals(catId) && b.folder.equals(fid)) {
+                          r.add(b);
+                      }
+                  }
+                  Collections.sort(r, (x, y) -> Integer.compare(ordOf(x), ordOf(y)));
+                  return r;
+              }
+
+              private static int ordOf(Object o) {
+                  return o instanceof Folder ? ((Folder) o).ord : ((Book) o).ord;
+              }
+
+              /** একটি পাতার শেষে বসানোর ক্রম-সংখ্যা। */
+              private int nextOrd(String catId, String folderId) {
+                  int max = -1;
+                  for (Object o : items(catId, folderId)) {
+                      max = Math.max(max, ordOf(o));
+                  }
+                  return max + 1;
+              }
+
+              /** list-এর ক্রমটাই নতুন ক্রম হিসেবে সেভ করে (এডিটে টেনে সাজানোর পর)। */
+              void setOrder(ArrayList<Object> list) {
+                  for (int i = 0; i < list.size(); i++) {
+                      Object o = list.get(i);
+                      if (o instanceof Folder) {
+                          ((Folder) o).ord = i;
+                      } else {
+                          ((Book) o).ord = i;
+                      }
+                  }
+                  save();
+              }
+
+              /** বইগুলো অন্য বিভাগে বা ফোল্ডারে নেয় (folderId ফাঁকা = বিভাগের সবার ওপরের পাতা); সেখানে সবার শেষে বসে। */
+              void moveBooks(ArrayList<Book> list, String catId, String folderId) {
+                  String fid = folderId == null ? "" : folderId;
+                  for (Book b : list) {
+                      if (b.cat.equals(catId) && b.folder.equals(fid)) {
+                          continue;
+                      }
+                      b.cat = catId;
+                      b.folder = fid;
+                      b.ord = nextOrd(catId, fid);
+                  }
+                  save();
+              }
+
+              /** একসঙ্গে অনেক বই ট্র্যাশে পাঠায়। */
+              void trashAll(ArrayList<Book> list) {
+                  long now = System.currentTimeMillis();
+                  for (Book b : list) {
+                      Cat c = cat(b.cat);
+                      b.trashed = true;
+                      b.trashedAt = now;
+                      b.catName = c != null ? c.name : "";
+                  }
+                  save();
+              }
+
+              /** নতুন যোগ হওয়া বইগুলো তালিকায় বসায়; নিজের পাতার সবার শেষে থাকে। */
+              void addImported(ArrayList<Book> list) {
+                  for (Book b : list) {
+                      b.ord = nextOrd(b.cat, b.folder);
+                      books.add(b);
+                  }
+                  save();
               }
 
               // ------------------------------------------------------------ বই
 
               /** নতুন বই তৈরি করে (এখনো তালিকায় যোগ হয়নি)। */
               Book newBook(String title, String cat) {
+                  return newBook(title, cat, "");
+              }
+
+              /** folder ফাঁকা হলে বই বিভাগের সবার ওপরের পাতায় যায়, নইলে ওই ফোল্ডারে। */
+              Book newBook(String title, String cat, String folder) {
                   Book b = new Book();
                   b.id = newId();
                   b.title = title;
                   b.cat = cat == null ? "" : cat;
+                  b.folder = folder == null ? "" : folder;
                   b.file = new File(dir(), b.id + ".pdf").getAbsolutePath();
                   return b;
               }
@@ -4908,6 +6036,12 @@ jobs:
                       c.name = b.catName.isEmpty() ? otherName() : b.catName;
                       cats.add(c);
                       b.cat = c.id;
+                  }
+                  if (!b.folder.isEmpty()) {
+                      Folder f = folder(b.folder);
+                      if (f == null || !f.cat.equals(b.cat)) {
+                          b.folder = "";   // ফোল্ডারটি আর নেই: বই বিভাগের সবার ওপরের পাতায় ফেরে
+                      }
                   }
                   b.trashed = false;
                   save();
@@ -4978,10 +6112,15 @@ jobs:
               // ------------------------------------------------------------ সংরক্ষণ
 
               private void load() {
+                  parse(ctx.getSharedPreferences("boighor_data", Context.MODE_PRIVATE).getString("json", "{}"));
+              }
+
+              /** সেভ করা লেখা থেকে বিভাগ, ফোল্ডার আর বই পড়ে তালিকায় বসায়। */
+              private void parse(String raw) {
                   cats.clear();
+                  folders.clear();
                   books.clear();
                   try {
-                      String raw = ctx.getSharedPreferences("boighor_data", Context.MODE_PRIVATE).getString("json", "{}");
                       JSONObject root = new JSONObject(raw);
                       JSONArray ca = root.optJSONArray("cats");
                       if (ca != null) {
@@ -4994,6 +6133,19 @@ jobs:
                               cats.add(c);
                           }
                       }
+                      JSONArray fa = root.optJSONArray("folders");
+                      if (fa != null) {
+                          for (int i = 0; i < fa.length(); i++) {
+                              JSONObject o = fa.getJSONObject(i);
+                              Folder f = new Folder();
+                              f.id = o.getString("id");
+                              f.name = o.getString("name");
+                              f.cat = o.optString("c", "");
+                              f.parent = o.optString("p", "");
+                              f.ord = o.optInt("o", 0);
+                              folders.add(f);
+                          }
+                      }
                       JSONArray ba = root.optJSONArray("books");
                       if (ba != null) {
                           for (int i = 0; i < ba.length(); i++) {
@@ -5003,6 +6155,8 @@ jobs:
                               b.title = o.getString("t");
                               b.file = o.getString("f");
                               b.cat = o.optString("c", "");
+                              b.folder = o.optString("fo", "");
+                              b.ord = o.optInt("o", 0);
                               b.last = o.optInt("l", 0);
                               b.trashed = o.optBoolean("tr", false);
                               b.trashedAt = o.optLong("ta", 0);
@@ -5024,6 +6178,25 @@ jobs:
                   for (Cat c : cats) {
                       if (!c.parent.isEmpty() && (cat(c.parent) == null || c.parent.equals(c.id))) {
                           c.parent = "";
+                          changed = true;
+                      }
+                  }
+                  // যে বিভাগের ভিতরে ছিল সেটি না থাকলে ফোল্ডারও যায়; বাইরের ফোল্ডার না থাকলে বিভাগের সবার ওপরের পাতায় আসে
+                  for (int i = folders.size() - 1; i >= 0; i--) {
+                      if (cat(folders.get(i).cat) == null) {
+                          folders.remove(i);
+                          changed = true;
+                      }
+                  }
+                  for (Folder f : folders) {
+                      if (!f.parent.isEmpty() && (folder(f.parent) == null || f.parent.equals(f.id))) {
+                          f.parent = "";
+                          changed = true;
+                      }
+                  }
+                  for (Book b : books) {
+                      if (!b.folder.isEmpty() && folder(b.folder) == null) {
+                          b.folder = "";
                           changed = true;
                       }
                   }
@@ -5054,7 +6227,8 @@ jobs:
                   }
               }
 
-              synchronized void save() {
+              /** পুরো তালিকাকে একটি লেখায় বদলায় (সেভ আর এডিটের কপির জন্য)। ভুল হলে null। */
+              private String toJson() {
                   try {
                       JSONArray ca = new JSONArray();
                       for (Cat c : cats) {
@@ -5064,6 +6238,16 @@ jobs:
                           o.put("p", c.parent);
                           ca.put(o);
                       }
+                      JSONArray fa = new JSONArray();
+                      for (Folder f : folders) {
+                          JSONObject o = new JSONObject();
+                          o.put("id", f.id);
+                          o.put("name", f.name);
+                          o.put("c", f.cat);
+                          o.put("p", f.parent);
+                          o.put("o", f.ord);
+                          fa.put(o);
+                      }
                       JSONArray ba = new JSONArray();
                       for (Book b : books) {
                           JSONObject o = new JSONObject();
@@ -5071,6 +6255,8 @@ jobs:
                           o.put("t", b.title);
                           o.put("f", b.file);
                           o.put("c", b.cat);
+                          o.put("fo", b.folder);
+                          o.put("o", b.ord);
                           o.put("l", b.last);
                           o.put("tr", b.trashed);
                           o.put("ta", b.trashedAt);
@@ -5079,14 +6265,39 @@ jobs:
                       }
                       JSONObject root = new JSONObject();
                       root.put("cats", ca);
+                      root.put("folders", fa);
                       root.put("books", ba);
-                      ctx.getSharedPreferences("boighor_data", Context.MODE_PRIVATE)
-                              .edit().putString("json", root.toString()).apply();
+                      return root.toString();
                   } catch (Exception e) {
-                      // ignore
+                      return null;
                   }
               }
+
+              synchronized void save() {
+                  String json = toJson();
+                  if (json == null) {
+                      return;
+                  }
+                  ctx.getSharedPreferences("boighor_data", Context.MODE_PRIVATE)
+                          .edit().putString("json", json).apply();
+              }
+
+              /** এডিট শুরুর সময়ের অবস্থার কপি (✕ চাপলে এতে ফেরা যায়)। */
+              synchronized String snapshot() {
+                  String json = toJson();
+                  return json == null ? "" : json;
+              }
+
+              /** snapshot()-এর কপিতে ফেরে (বই, ফোল্ডার, বিভাগ ও তাদের ক্রম আগের মতো হয়ে যায়)। */
+              synchronized void restoreSnapshot(String raw) {
+                  if (raw == null || raw.isEmpty()) {
+                      return;
+                  }
+                  parse(raw);
+                  save();
+              }
           }
+
           BOIGHOR_EOF
           cat > app/src/main/java/com/boighor/app/Ui.java <<'BOIGHOR_EOF'
           package com.boighor.app;
