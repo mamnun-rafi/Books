@@ -79,7 +79,8 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'BOIGHOR_EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <!-- কোনো বিশেষ অনুমতি লাগে না: বই বাছাই হয় সিস্টেমের নিজস্ব ফাইল-পিকারে -->
+              <!-- বই বাছাইয়ে বিশেষ অনুমতি লাগে না (সিস্টেমের ফাইল-পিকার)। "ফোনে ডাউনলোড" শুধু পুরোনো Android (৯ বা নিচে) এ অনুমতি চায় -->
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
               <application
                   android:allowBackup="false"
                   android:largeHeap="true"
@@ -1361,8 +1362,7 @@ jobs:
                           for (Store.Cat c : list) {
                               ids.add(c.id);
                           }
-                          store.reorderCats(ids);
-                          renderChips();
+                          store.reorderCats(ids);   // বোতাম আগেই নতুন জায়গায় বসেছে
                       });
                   }
               }
@@ -1431,8 +1431,40 @@ jobs:
               }
 
               /** dir: ০ = বোতাম চেপে (নিচ থেকে ভেসে ওঠে); +১ = বাঁয়ে টেনে পরের বিভাগ; -১ = ডানে টেনে আগের বিভাগ। */
-              private void select(String id, int dir) {
-                  boolean changed = !id.equals(sel) || !curFolder.isEmpty();
+              private boolean swiping = false;
+
+              private void select(final String id, final int dir) {
+                  final boolean changed = !id.equals(sel) || !curFolder.isEmpty();
+                  if (changed && dir != 0 && homeBuilt) {
+                      // মসৃণ সোয়াইপ: পুরোনো তালিকা সরে যায় → নতুন তালিকা বানানো হয় → টানার দিক থেকে সরে এসে বসে
+                      if (swiping) {
+                          return;
+                      }
+                      swiping = true;
+                      final int off = dp(36);
+                      listBox.animate().cancel();
+                      listBox.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                      listBox.animate().alpha(0f).translationX(-dir * off).setDuration(110)
+                              .setInterpolator(new android.view.animation.AccelerateInterpolator())
+                              .withEndAction(() -> {
+                                  sel = id;
+                                  curFolder = "";
+                                  picked.clear();
+                                  getSharedPreferences("boighor_ui", MODE_PRIVATE).edit().putString("sel", sel).apply();
+                                  renderChips();
+                                  renderBooks();
+                                  listScroll.scrollTo(0, 0);
+                                  listBox.setTranslationY(0f);
+                                  listBox.setTranslationX(dir * off);
+                                  listBox.animate().alpha(1f).translationX(0f).setDuration(200)
+                                          .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                                          .withEndAction(() -> {
+                                              listBox.setLayerType(View.LAYER_TYPE_NONE, null);
+                                              swiping = false;
+                                          }).start();
+                              }).start();
+                      return;
+                  }
                   sel = id;
                   curFolder = "";   // বিভাগ বদলালে (বা বিভাগের নামে চাপলে) বিভাগের সবার ওপরের পাতায় ফেরে
                   if (changed) {
@@ -1543,8 +1575,7 @@ jobs:
                       Reorder.attach(listBox, listScroll, true, (from, to) -> {
                           Object moved = shown.remove(from);
                           shown.add(to, moved);
-                          store.setOrder(shown);
-                          renderBooks();
+                          store.setOrder(shown);   // সারি আগেই নতুন জায়গায় বসেছে, তাই পুরো তালিকা আবার আঁকার দরকার নেই
                       });
                   }
               }
@@ -4357,10 +4388,11 @@ jobs:
                   startRaw = lastRaw;
                   startScroll = scrollNow();
                   v.getParent().requestDisallowInterceptTouchEvent(true);   // স্ক্রল যেন টান কেড়ে না নেয়
+                  for (int i = 0; i < n; i++) {
+                      box.getChildAt(i).setLayerType(View.LAYER_TYPE_HARDWARE, null);   // টানার সময় GPU-তে মসৃণ
+                  }
                   v.setTranslationZ(dp(12));
-                  v.setScaleX(1.03f);
-                  v.setScaleY(1.03f);
-                  v.setAlpha(0.92f);
+                  v.animate().scaleX(1.03f).scaleY(1.03f).alpha(0.92f).setDuration(110).start();
                   autoScroll();
               }
 
@@ -4408,9 +4440,11 @@ jobs:
 
               private void glide(View v, float d) {
                   if (vertical) {
-                      v.animate().translationY(d).setDuration(140).start();
+                      v.animate().translationY(d).setDuration(150)
+                              .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
                   } else {
-                      v.animate().translationX(d).setDuration(140).start();
+                      v.animate().translationX(d).setDuration(150)
+                              .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
                   }
               }
 
@@ -4436,7 +4470,7 @@ jobs:
               private void autoScroll() {
                   if (!scrolling && edgeSpeed() != 0) {
                       scrolling = true;
-                      handler.post(tick);
+                      scroller.postOnAnimation(tick);
                   }
               }
 
@@ -4454,7 +4488,7 @@ jobs:
                           scroller.scrollBy(sp, 0);
                       }
                       update();
-                      handler.postDelayed(this, 16);
+                      scroller.postOnAnimation(this);   // প্রতিটি ফ্রেমের সঙ্গে মিলিয়ে স্ক্রল
                   }
               };
 
@@ -4468,7 +4502,7 @@ jobs:
                   active = false;
                   v.setPressed(false);
                   if (commit && t != f) {
-                      // সারিটি নিজের নতুন জায়গায় বসে যায়, তারপর ক্রম সেভ হয়
+                      // সারিটি নিজের নতুন জায়গায় বসে যায়; তারপর কোনো নতুন করে আঁকা ছাড়াই জায়গা বদলে ক্রম সেভ হয়
                       float off = 0f;
                       if (t > f) {
                           for (int i = f + 1; i <= t; i++) {
@@ -4479,20 +4513,37 @@ jobs:
                               off -= size[i];
                           }
                       }
-                      if (vertical) {
-                          v.animate().translationY(off).setDuration(120).withEndAction(() -> moved.onMoved(f, t)).start();
-                      } else {
-                          v.animate().translationX(off).setDuration(120).withEndAction(() -> moved.onMoved(f, t)).start();
-                      }
+                      android.view.ViewPropertyAnimator an = v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(150)
+                              .setInterpolator(new android.view.animation.DecelerateInterpolator());
+                      an = vertical ? an.translationY(off) : an.translationX(off);
+                      an.withEndAction(() -> {
+                          for (int i = 0; i < box.getChildCount(); i++) {
+                              View c = box.getChildAt(i);
+                              c.animate().cancel();
+                              c.setTranslationX(0f);
+                              c.setTranslationY(0f);
+                          }
+                          v.setTranslationZ(0f);
+                          box.removeView(v);
+                          box.addView(v, t);
+                          release();
+                          moved.onMoved(f, t);
+                      }).start();
                   } else {
                       // কিছু বদলায়নি: সবাই নিজের জায়গায় ফেরে
                       for (int i = 0; i < box.getChildCount(); i++) {
                           glide(box.getChildAt(i), 0f);
                       }
-                      v.setTranslationZ(0f);
-                      v.setScaleX(1f);
-                      v.setScaleY(1f);
-                      v.setAlpha(1f);
+                      v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(150).withEndAction(() -> {
+                          v.setTranslationZ(0f);
+                          release();
+                      }).start();
+                  }
+              }
+
+              private void release() {
+                  for (int i = 0; i < box.getChildCount(); i++) {
+                      box.getChildAt(i).setLayerType(View.LAYER_TYPE_NONE, null);
                   }
               }
           }
@@ -5320,6 +5371,7 @@ jobs:
                       return true;
                   });
                   body.addView(editRow);
+                  body.addView(menuRow(Lang.t("Download to Phone", "ফোনে ডাউনলোড"), Lang.t("Save books to Downloads", "বই ডাউনলোডে সেভ করুন"), v -> showDownload()));
                   int n = store.trashList().size();
                   body.addView(menuRow(Lang.t("Trash", "ট্র্যাশ"),
                           n == 0 ? Lang.t("Empty", "খালি")
@@ -5333,11 +5385,157 @@ jobs:
               private void showSortModes() {
                   Ui.choose(this, pal, IconView.PENCIL, Lang.t("Arrange in order", "ক্রমানুসারে সাজান"),
                           new String[]{
-                                  Lang.t("A to Z (by first word)", "অ থেকে হ / A থেকে Z (প্রথম শব্দ অনুযায়ী)"),
-                                  Lang.t("1 to last (by first two numbers in the name)", "১ থেকে শেষ (নামের প্রথম দুটি সংখ্যা অনুযায়ী)")},
+                                  "By Letter",
+                                  "By Number"},
                           new int[]{IconView.PENCIL, IconView.PENCIL},
                           which -> sortTop(which == 0 ? Store.SORT_LETTERS : Store.SORT_NUMBERS));
               }
+
+              // ------------------------------------------------------------ ফোনে ডাউনলোড
+
+              private ArrayList<Store.Book> dlPending = null;
+
+              /** সব বইয়ের সাধারণ তালিকা (ট্র্যাশের বই বাদে); বেছে OK চাপলে ফোনের Download ফোল্ডারে সেভ হয়। */
+              private void showDownload() {
+                  final ArrayList<Store.Book> all = new ArrayList<Store.Book>();
+                  for (Store.Book b : store.books) {
+                      if (!b.trashed) {
+                          all.add(b);
+                      }
+                  }
+                  if (all.isEmpty()) {
+                      Ui.toast(this, pal, Lang.t("No books to download", "ডাউনলোড করার মতো বই নেই"), Ui.INFO);
+                      return;
+                  }
+                  String[] names = new String[all.size()];
+                  for (int i = 0; i < names.length; i++) {
+                      names[i] = all.get(i).title;
+                  }
+                  Ui.pickMany(this, pal, IconView.DOWNLOAD, Lang.t("Download to Phone", "ফোনে ডাউনলোড"), names, picks -> {
+                      ArrayList<Store.Book> chosen = new ArrayList<Store.Book>();
+                      for (int i = 0; i < picks.length; i++) {
+                          if (picks[i]) {
+                              chosen.add(all.get(i));
+                          }
+                      }
+                      if (chosen.isEmpty()) {
+                          return;
+                      }
+                      if (android.os.Build.VERSION.SDK_INT < 29
+                              && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                              != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                          dlPending = chosen;
+                          requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 77);
+                          return;
+                      }
+                      downloadBooks(chosen);
+                  });
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+                  super.onRequestPermissionsResult(code, perms, res);
+                  if (code == 77 && dlPending != null) {
+                      ArrayList<Store.Book> l = dlPending;
+                      dlPending = null;
+                      if (res.length > 0 && res[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                          downloadBooks(l);
+                      } else {
+                          Ui.toast(this, pal, Lang.t("Permission needed to save files", "ফাইল সেভ করতে অনুমতি দরকার"), Ui.WARN);
+                      }
+                  }
+              }
+
+              private void downloadBooks(final ArrayList<Store.Book> list) {
+                  final Ui.Prog pd = Ui.progress(this, pal, Lang.t("Downloading…", "ডাউনলোড হচ্ছে…"));
+                  new Thread(() -> {
+                      int ok = 0;
+                      int bad = 0;
+                      for (int i = 0; i < list.size(); i++) {
+                          final int idx = i;
+                          final Store.Book b = list.get(i);
+                          final int total = list.size();
+                          runOnUiThread(() -> pd.set(b.title, idx * 100 / total));
+                          if (saveToDownloads(b)) {
+                              ok++;
+                          } else {
+                              bad++;
+                          }
+                      }
+                      final int fo = ok;
+                      final int fb = bad;
+                      runOnUiThread(() -> {
+                          pd.set(Lang.t("Done", "শেষ"), 100);
+                          pd.dismiss();
+                          String m = Lang.t(Palette.bn(fo) + (fo == 1 ? " book saved to Downloads." : " books saved to Downloads."),
+                                  Palette.bn(fo) + " টি বই ডাউনলোড ফোল্ডারে সেভ হয়েছে।");
+                          if (fb > 0) {
+                              m += " " + Lang.t(Palette.bn(fb) + " failed.", Palette.bn(fb) + " টি হয়নি।");
+                          }
+                          Ui.toast(this, pal, m, fb > 0 ? Ui.WARN : Ui.OK);
+                      });
+                  }).start();
+              }
+
+              private boolean saveToDownloads(Store.Book b) {
+                  java.io.File src = new java.io.File(b.file);
+                  if (!src.exists()) {
+                      return false;
+                  }
+                  String ext = "";
+                  int dot = src.getName().lastIndexOf('.');
+                  if (dot >= 0) {
+                      ext = src.getName().substring(dot);
+                  }
+                  String base = b.title.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+                  if (base.isEmpty()) {
+                      base = "book";
+                  }
+                  String name = base.toLowerCase().endsWith(ext.toLowerCase()) ? base : base + ext;
+                  String mime = ext.isEmpty() ? null : android.webkit.MimeTypeMap.getSingleton()
+                          .getMimeTypeFromExtension(ext.substring(1).toLowerCase());
+                  if (mime == null) {
+                      mime = "application/octet-stream";
+                  }
+                  try {
+                      java.io.OutputStream os;
+                      if (android.os.Build.VERSION.SDK_INT >= 29) {
+                          android.content.ContentValues cv = new android.content.ContentValues();
+                          cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name);
+                          cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime);
+                          cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS);
+                          android.net.Uri u = getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                          if (u == null) {
+                              return false;
+                          }
+                          os = getContentResolver().openOutputStream(u);
+                      } else {
+                          java.io.File dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS);
+                          dir.mkdirs();
+                          java.io.File out = new java.io.File(dir, name);
+                          int n = 1;
+                          while (out.exists()) {
+                              String nb = name.substring(0, name.length() - ext.length());
+                              out = new java.io.File(dir, nb + " (" + (n++) + ")" + ext);
+                          }
+                          os = new java.io.FileOutputStream(out);
+                      }
+                      if (os == null) {
+                          return false;
+                      }
+                      try (java.io.InputStream in = new java.io.FileInputStream(src); java.io.OutputStream o = os) {
+                          byte[] buf = new byte[256 * 1024];
+                          int r;
+                          while ((r = in.read(buf)) > 0) {
+                              o.write(buf, 0, r);
+                          }
+                      }
+                      return true;
+                  } catch (Exception e) {
+                      return false;
+                  }
+              }
+
 
               private void sortDone() {
                   Ui.toast(this, pal, Lang.t("Arranged in order", "ক্রমানুসারে সাজানো হয়েছে"));
@@ -6101,12 +6299,86 @@ jobs:
                           }
                       }
                   } else {
-                      int c = COLL.compare(firstWord(a), firstWord(b));
+                      // অক্ষর + সংখ্যা একসঙ্গে: প্রথম শব্দ অক্ষর অনুযায়ী, তার ভিতরের সংখ্যা সংখ্যার মান অনুযায়ী (Book 2, Book 10)
+                      int c = naturalCompare(firstWord(a), firstWord(b));
                       if (c != 0) {
                           return c;
                       }
+                      long[] x = firstNumbers(a);
+                      long[] y = firstNumbers(b);
+                      boolean hx = x[0] >= 0;
+                      boolean hy = y[0] >= 0;
+                      if (hx != hy) {
+                          return hx ? -1 : 1;
+                      }
+                      if (hx) {
+                          c = Long.compare(x[0], y[0]);
+                          if (c == 0) {
+                              c = Long.compare(x[1], y[1]);
+                          }
+                          if (c != 0) {
+                              return c;
+                          }
+                      }
                   }
                   return COLL.compare(a, b);
+              }
+
+              private static int digitOf(char ch) {
+                  if (ch >= '0' && ch <= '9') {
+                      return ch - '0';
+                  }
+                  if (ch >= '\u09E6' && ch <= '\u09EF') {
+                      return ch - '\u09E6';
+                  }
+                  return -1;
+              }
+
+              /** অক্ষরের অংশ Collator দিয়ে, সংখ্যার অংশ মান দিয়ে তুলনা (A2 < A10)। */
+              private static int naturalCompare(String a, String b) {
+                  int i = 0;
+                  int j = 0;
+                  while (i < a.length() && j < b.length()) {
+                      boolean da = digitOf(a.charAt(i)) >= 0;
+                      boolean db = digitOf(b.charAt(j)) >= 0;
+                      if (da && db) {
+                          long x = 0;
+                          long y = 0;
+                          int n = 0;
+                          while (i < a.length() && digitOf(a.charAt(i)) >= 0) {
+                              if (n++ < 15) {
+                                  x = x * 10 + digitOf(a.charAt(i));
+                              }
+                              i++;
+                          }
+                          n = 0;
+                          while (j < b.length() && digitOf(b.charAt(j)) >= 0) {
+                              if (n++ < 15) {
+                                  y = y * 10 + digitOf(b.charAt(j));
+                              }
+                              j++;
+                          }
+                          if (x != y) {
+                              return Long.compare(x, y);
+                          }
+                      } else if (da != db) {
+                          return da ? -1 : 1;   // সংখ্যা অক্ষরের আগে
+                      } else {
+                          int si = i;
+                          int sj = j;
+                          while (i < a.length() && digitOf(a.charAt(i)) < 0) {
+                              i++;
+                          }
+                          while (j < b.length() && digitOf(b.charAt(j)) < 0) {
+                              j++;
+                          }
+                          int c = COLL.compare(a.substring(si, i), b.substring(sj, j));
+                          if (c != 0) {
+                              return c;
+                          }
+                      }
+                  }
+                  return Integer.compare(a.length() - i, b.length() - j);
               }
 
               /** নামের প্রথম শব্দ (শুরুর চিহ্ন বাদ দিয়ে, প্রথম ফাঁক পর্যন্ত)। */
@@ -6886,6 +7158,82 @@ jobs:
                   d.show();
               }
 
+              /** বইয়ের সাধারণ তালিকা থেকে এক বা একাধিক বাছাই; OK চাপলে বাছাগুলোর true-false তালিকা আসে। */
+              static void pickMany(Activity a, Palette p, int headIcon, String title, String[] items, final Consumer<boolean[]> onOk) {
+                  Shell sh = shell(a, p, headIcon, p.text, title);
+                  final boolean[] on = new boolean[items.length];
+                  final int hi = p.dark ? p.text : p.accent;
+                  final TextView count = txt(a, Lang.t("Select books", "বই বাছুন"), 14, p.muted, false);
+                  count.setPadding(0, dp(a, 2), 0, dp(a, 8));
+                  sh.body.addView(count);
+                  LinearLayout list = new LinearLayout(a);
+                  list.setOrientation(LinearLayout.VERTICAL);
+                  final View[] marks = new View[items.length];
+                  final Runnable[] refresh = new Runnable[1];
+                  for (int i = 0; i < items.length; i++) {
+                      final int idx = i;
+                      LinearLayout row = new LinearLayout(a);
+                      row.setGravity(Gravity.CENTER_VERTICAL);
+                      row.setPadding(dp(a, 14), dp(a, 12), dp(a, 14), dp(a, 12));
+                      row.setBackground(p.box(a, p.bg, p.line, 16));
+                      TextView t = txt(a, items[i], 16, p.text, true);
+                      row.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1f));
+                      FrameLayout m = new FrameLayout(a);
+                      m.addView(new IconView(a, IconView.CHECK, p.dark ? p.bg : p.onAccent), new FrameLayout.LayoutParams(MATCH, MATCH));
+                      marks[i] = m;
+                      row.addView(m, new LinearLayout.LayoutParams(dp(a, 24), dp(a, 24)));
+                      row.setOnClickListener(v -> {
+                          on[idx] = !on[idx];
+                          refresh[0].run();
+                      });
+                      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
+                      lp.bottomMargin = dp(a, 8);
+                      list.addView(row, lp);
+                  }
+                  final Context ctx = a;
+                  refresh[0] = () -> {
+                      int n = 0;
+                      for (int i = 0; i < on.length; i++) {
+                          GradientDrawable ring = new GradientDrawable();
+                          ring.setShape(GradientDrawable.OVAL);
+                          ring.setColor(on[i] ? hi : 0);
+                          ring.setStroke(dp(ctx, 2), on[i] ? hi : p.muted);
+                          marks[i].setBackground(ring);
+                          ((ViewGroup) marks[i]).getChildAt(0).setVisibility(on[i] ? View.VISIBLE : View.INVISIBLE);
+                          if (on[i]) {
+                              n++;
+                          }
+                      }
+                      count.setText(n == 0 ? Lang.t("Select books", "বই বাছুন")
+                              : Lang.t(Palette.bn(n) + " selected", Palette.bn(n) + " টি বাছা হয়েছে"));
+                  };
+                  refresh[0].run();
+                  ScrollView sv = new ScrollView(a);
+                  sv.addView(list, new FrameLayout.LayoutParams(MATCH, WRAP));
+                  int maxH = (int) (a.getResources().getDisplayMetrics().heightPixels * 0.5f);
+                  sh.body.addView(sv, new LinearLayout.LayoutParams(MATCH, maxH));
+                  final Dialog d = make(a, sh.root, true);
+                  TextView all = outline(a, p, Lang.t("All", "সব"));
+                  all.setOnClickListener(v -> {
+                      boolean any = false;
+                      for (boolean b : on) {
+                          any |= !b;
+                      }
+                      java.util.Arrays.fill(on, any);
+                      refresh[0].run();
+                  });
+                  TextView ok = solid(a, p, "OK", false);
+                  ok.setOnClickListener(v -> {
+                      d.dismiss();
+                      onOk.accept(on);
+                  });
+                  LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(MATCH, WRAP);
+                  ap.topMargin = dp(a, 8);
+                  sh.body.addView(pair(a, all, ok), ap);
+                  d.show();
+              }
+
+
               // =====================================================================
               // ৭) অগ্রগতির বাক্স
               // =====================================================================
@@ -6973,33 +7321,42 @@ jobs:
 
               /** একটি সারি ডান দিকে সরে মিলিয়ে যায়, তারপর তার জায়গাটা নরমভাবে গুটিয়ে যায়; শেষে after চলে। */
               static void slideOut(final View row, final Runnable after) {
-                  if (row == null || row.getParent() == null
+                  if (row == null || row.getParent() == null || !(row.getParent() instanceof ViewGroup)
                           || !(row.getLayoutParams() instanceof ViewGroup.MarginLayoutParams)) {
                       after.run();
                       return;
                   }
                   lock(row);
-                  row.animate().alpha(0f).translationX(dp(row.getContext(), 56)).setDuration(190)
-                          .withEndAction(() -> {
-                              final ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) row.getLayoutParams();
-                              final int h0 = Math.max(1, row.getHeight());
-                              final int m0 = lp.bottomMargin;
-                              ValueAnimator va = ValueAnimator.ofFloat(1f, 0f);
-                              va.setDuration(170);
-                              va.addUpdateListener(x -> {
-                                  float f = (Float) x.getAnimatedValue();
-                                  lp.height = Math.round(h0 * f);
-                                  lp.bottomMargin = Math.round(m0 * f);
-                                  row.setLayoutParams(lp);
-                              });
-                              va.addListener(new AnimatorListenerAdapter() {
-                                  @Override
-                                  public void onAnimationEnd(Animator animation) {
-                                      after.run();
-                                  }
-                              });
-                              va.start();
-                          }).start();
+                  final ViewGroup parent = (ViewGroup) row.getParent();
+                  final ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) row.getLayoutParams();
+                  final float gap = -(row.getHeight() + lp.topMargin + lp.bottomMargin);
+                  final int idx = parent.indexOfChild(row);
+                  final java.util.ArrayList<View> below = new java.util.ArrayList<View>();
+                  for (int i = idx + 1; i < parent.getChildCount(); i++) {
+                      View v = parent.getChildAt(i);
+                      v.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                      below.add(v);
+                  }
+                  row.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                  final float slide = dp(row.getContext(), 64);
+                  ValueAnimator va = ValueAnimator.ofFloat(0f, 1f);
+                  va.setDuration(260);
+                  va.setInterpolator(new android.view.animation.DecelerateInterpolator(1.4f));
+                  va.addUpdateListener(x -> {
+                      float f = (Float) x.getAnimatedValue();
+                      row.setAlpha(1f - Math.min(1f, f * 1.5f));
+                      row.setTranslationX(slide * f);
+                      for (View v : below) {
+                          v.setTranslationY(gap * f);   // নিচের সারিগুলো শুধু সরে ওঠে, লেআউট বারবার হিসাব হয় না
+                      }
+                  });
+                  va.addListener(new AnimatorListenerAdapter() {
+                      @Override
+                      public void onAnimationEnd(Animator animation) {
+                          after.run();   // এখানে তালিকা নতুন করে আঁকা হয়, তাই আর কিছু ফেরানোর দরকার নেই
+                      }
+                  });
+                  va.start();
               }
 
               /** একটি বোতাম ছোট হয়ে মিলিয়ে যায়; শেষে after চলে। */
