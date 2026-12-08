@@ -615,7 +615,7 @@ jobs:
          // আপলোড (ওপরমুখী তীর + ট্রে)
          static final int UPLOAD = 32;
          // ক্লাউড (ওপর-নিচ তীর) ও কাগজের প্লেন (পাঠানো)
-         static final int CLOUD = 33, SEND = 34;
+         static final int CLOUD = 33, SEND = 34, SWAP = 35;
 
          private int kind;
          private int color;
@@ -944,23 +944,29 @@ jobs:
                      line(c, -1.2f, -1.3f, 1.2f, -1.3f);
                      break;
 
-                 case CLOUD: {   // ক্লাউড + নিচমুখী ও ওপরমুখী তীর
+                 case CLOUD: {   // ক্লাউড (নিচ খোলা) + তার ভিতর থেকে নামা-ওঠা দুই তীর
                      path.reset();
-                     path.moveTo(px(-1.0f), py(0.1f));
+                     path.moveTo(px(1.0f), py(0.1f));
                      rf.set(px(0.4f), py(-1.1f), px(1.6f), py(0.1f));
                      path.arcTo(rf, 90f, -190f);
                      rf.set(px(-0.9f), py(-1.9f), px(0.9f), py(-0.1f));
                      path.arcTo(rf, -5.8f, -168.4f);
                      rf.set(px(-1.6f), py(-1.1f), px(-0.4f), py(0.1f));
                      path.arcTo(rf, -80f, -190f);
-                     path.close();
                      c.drawPath(path, p);
-                     line(c, -0.65f, 0.5f, -0.65f, 1.7f);
-                     head(c, -0.65f, 1.7f, 0f, 1f);
-                     line(c, 0.65f, 1.7f, 0.65f, 0.5f);
-                     head(c, 0.65f, 0.5f, 0f, -1f);
+                     line(c, -0.6f, -0.45f, -0.6f, 1.5f);
+                     head(c, -0.6f, 1.5f, 0f, 1f);
+                     line(c, 0.6f, 1.5f, 0.6f, -0.45f);
+                     head(c, 0.6f, -0.45f, 0f, -1f);
                      break;
                  }
+
+                 case SWAP:   // শুধু দুই তীর: একটি নিচমুখী, একটি ওপরমুখী (ক্লাউড ছাড়া)
+                     line(c, -0.65f, -1.2f, -0.65f, 1.2f);
+                     head(c, -0.65f, 1.2f, 0f, 1f);
+                     line(c, 0.65f, 1.2f, 0.65f, -1.2f);
+                     head(c, 0.65f, -1.2f, 0f, -1f);
+                     break;
 
                  case SEND:   // কাগজের প্লেন (পাঠানো)
                      poly(c, true, 1.26f, -1.26f, -1.26f, -0.15f, -0.26f, 0.37f, 0.22f, 1.23f);
@@ -5459,7 +5465,7 @@ jobs:
 
          /** Import / Export চাপলে: ফোনে এক্সপোর্ট, অন্যদের সাথে এক্সপোর্ট (শেয়ার), অথবা ড্রাইভ (এখনো আসেনি)। */
          private void showImportExportMenu() {
-             Ui.choose(this, pal, IconView.CLOUD, Lang.t("Import / Export", "ইমপোর্ট / এক্সপোর্ট"),
+             Ui.choose(this, pal, IconView.SWAP, Lang.t("Import / Export", "ইমপোর্ট / এক্সপোর্ট"),
                      new String[]{
                              Lang.t("Export to Phone", "ফোনে এক্সপোর্ট"),
                              Lang.t("Export to Others", "অন্যদের কাছে এক্সপোর্ট"),
@@ -5479,7 +5485,7 @@ jobs:
                              }
                              showDownload();
                          } else {
-                             Ui.toast(this, pal, Lang.t("Coming Soon", "শীঘ্রই আসছে"), Ui.INFO);
+                             Ui.toast(this, pal, Lang.t("Coming Soon", "শীঘ্রই আসছে"), Ui.PLAIN);
                          }
                      });
          }
