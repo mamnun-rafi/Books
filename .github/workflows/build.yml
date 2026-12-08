@@ -113,6 +113,13 @@ jobs:
                  android:exported="false"
                  android:screenOrientation="portrait"
                  android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+
+             <!-- শেয়ার: বইয়ের আসল ফাইল অন্য অ্যাপকে দেয় -->
+             <provider
+                 android:name=".ShareProvider"
+                 android:authorities="com.boighor.app.share"
+                 android:exported="false"
+                 android:grantUriPermissions="true" />
          </application>
      </manifest>
      BOIGHOR_EOF
@@ -605,6 +612,8 @@ jobs:
          static final int TEXT = 29, STICKER = 30;
          // এডিটের বাতিল (✕) চিহ্ন
          static final int CLOSE = 31;
+         // আপলোড (ওপরমুখী তীর + ট্রে)
+         static final int UPLOAD = 32;
 
          private int kind;
          private int color;
@@ -925,6 +934,12 @@ jobs:
                      line(c, 0f, -1.2f, 0f, 0.6f);
                      poly(c, false, -0.7f, -0.05f, 0f, 0.7f, 0.7f, -0.05f);
                      line(c, -1.2f, 1.3f, 1.2f, 1.3f);
+                     break;
+
+                 case UPLOAD:   // ওপরমুখী তীর + ট্রে
+                     line(c, 0f, 1.2f, 0f, -0.6f);
+                     poly(c, false, -0.7f, 0.05f, 0f, -0.7f, 0.7f, 0.05f);
+                     line(c, -1.2f, -1.3f, 1.2f, -1.3f);
                      break;
 
                  case TEXT:   // লেখা: বড় "T"
@@ -1949,7 +1964,7 @@ jobs:
              }
              for (final Store.Folder f : folders) {
                  names.add(f.name);
-                 icons.add(IconView.BOOK);
+                 icons.add(IconView.FOLDER);
                  acts.add(() -> enterFolder(f, cb, () -> enterCat(c, cb, back)));
              }
              names.add(Lang.t("Back", "ফিরে যান"));
@@ -1969,11 +1984,11 @@ jobs:
              ArrayList<Integer> icons = new ArrayList<Integer>();
              ArrayList<Runnable> acts = new ArrayList<Runnable>();
              names.add(f.name + Lang.t(" (this folder)", " (এই ফোল্ডার)"));
-             icons.add(IconView.BOOK);
+             icons.add(IconView.FOLDER);
              acts.add(() -> cb.picked(f.cat, f.id));
              for (final Store.Folder k : subs) {
                  names.add(k.name);
-                 icons.add(IconView.BOOK);
+                 icons.add(IconView.FOLDER);
                  acts.add(() -> enterFolder(k, cb, () -> enterFolder(f, cb, back)));
              }
              names.add(Lang.t("Back", "ফিরে যান"));
@@ -5293,6 +5308,7 @@ jobs:
          private final java.util.HashSet<String> dlSel = new java.util.HashSet<String>();   // বাছা বইয়ের id; পাতা বদলালেও থাকে
          private TextView dlBack;                      // ওপরের ডানের "Back" বোতাম
          private LinearLayout dlBar;                   // নিচের "Download" বার
+         private boolean dlShare = false;              // true হলে "Share to Others" মোড (নিচের বোতাম Share হয়)
 
          private int dp(int v) {
              return Palette.dp(this, v);
@@ -5391,7 +5407,18 @@ jobs:
                  return true;
              });
              body.addView(editRow);
-             body.addView(menuRow(Lang.t("Download", "ডাউনলোড"), "", v -> showDownload()));
+             View dlRow0 = menuRow(Lang.t("Download/Upload", "ডাউনলোড/আপলোড"), "", v -> {
+                 if (dlShare) {   // শেয়ার মোড থেকে ফিরলে আগের বাছাই বাদ
+                     dlShare = false;
+                     dlSel.clear();
+                 }
+                 showDownload();
+             });
+             dlRow0.setOnLongClickListener(v -> {   // চেপে ধরলে: Share to Others / Upload in Drive
+                 showShareMenu();
+                 return true;
+             });
+             body.addView(dlRow0);
              int n = store.trashList().size();
              body.addView(menuRow(Lang.t("Trash", "ট্র্যাশ"),
                      n == 0 ? Lang.t("Empty", "খালি")
@@ -5414,6 +5441,26 @@ jobs:
          // ------------------------------------------------------------ ফোনে ডাউনলোড
 
          private ArrayList<Store.Book> dlPending = null;
+
+         /** Download/Upload চেপে ধরলে: অন্যদের সাথে শেয়ার, অথবা ড্রাইভে আপলোড (এখনো আসেনি)। */
+         private void showShareMenu() {
+             Ui.choose(this, pal, IconView.DOWNLOAD, Lang.t("Download/Upload", "ডাউনলোড/আপলোড"),
+                     new String[]{
+                             Lang.t("Share to Others", "অন্যদের সাথে শেয়ার"),
+                             Lang.t("Upload in Drive", "ড্রাইভে আপলোড")},
+                     new int[]{IconView.ARROW, IconView.UPLOAD},
+                     which -> {
+                         if (which == 0) {
+                             if (!dlShare) {
+                                 dlShare = true;
+                                 dlSel.clear();
+                             }
+                             showDownload();
+                         } else {
+                             Ui.toast(this, pal, Lang.t("Coming Soon", "শীঘ্রই আসছে"), Ui.INFO);
+                         }
+                     });
+         }
 
          /** এক ধাপ ওপরে যায় (ফোল্ডার → বিভাগ → ওপরের বিভাগ → মূল তালিকা); বাছা বই বাছাই থাকে। সবার ওপরে হলে সেটিংসে ফেরে। */
          private void dlUp() {
@@ -5448,27 +5495,57 @@ jobs:
              } else if (!dlCat.isEmpty() && store.cat(dlCat) != null) {
                  title.setText(store.fullName(store.cat(dlCat)));
              } else {
-                 title.setText(Lang.t("Download", "ডাউনলোড"));
+                 title.setText(dlShare ? Lang.t("Share to Others", "অন্যদের সাথে শেয়ার")
+                         : Lang.t("Download/Upload", "ডাউনলোড/আপলোড"));
              }
              body.removeAllViews();
 
-             // এই ধাপের সবকিছু (ভিতরের সব স্তরসহ) এক চাপে ডাউনলোড
+             // এই ধাপের সবকিছু (ভিতরের সব স্তরসহ) এক চাপে বাছা; চেপে ধরলে শুধু এই ধাপের নিজের বইগুলো
              final ArrayList<Store.Book> everything = new ArrayList<Store.Book>();
-             String allLabel = Lang.t("Download all", "সব ডাউনলোড");
              if (!dlFolder.isEmpty() && store.folder(dlFolder) != null) {
                  everything.addAll(dlBooksOfFolder(store.folder(dlFolder)));
-                 allLabel = Lang.t("Download entire folder", "পুরো ফোল্ডার ডাউনলোড");
              } else if (!dlCat.isEmpty()) {
                  everything.addAll(dlBooksOfCat(dlCat));
-                 allLabel = Lang.t("Download entire category", "পুরো বিভাগ ডাউনলোড");
              } else {
                  for (Store.Cat c : store.children("")) {
                      everything.addAll(dlBooksOfCat(c.id));
                  }
              }
+             final ArrayList<Store.Book> direct = new ArrayList<Store.Book>();   // অন্য ফোল্ডার/বিভাগ বাদ, শুধু এই পাতার বই
+             if (!dlCat.isEmpty()) {
+                 for (Store.Book b : everything) {
+                     if (b.cat.equals(dlCat) && b.folder.equals(dlFolder)) {
+                         direct.add(b);
+                     }
+                 }
+             }
              if (!everything.isEmpty()) {
-                 TextView allBtn = Ui.button(this, pal, allLabel + " (" + Palette.bn(everything.size()) + ")", 0);
-                 allBtn.setOnClickListener(v -> dlStart(everything));
+                 boolean allOn = dlSel.containsAll(dlIds(everything));
+                 TextView allBtn = Ui.button(this, pal, (allOn ? Lang.t("Deselect All", "সব বাদ দিন")
+                         : Lang.t("Select All", "সব বাছুন")) + " (" + Palette.bn(everything.size()) + ")", 0);
+                 allBtn.setOnClickListener(v -> {
+                     if (dlSel.containsAll(dlIds(everything))) {
+                         dlSel.removeAll(dlIds(everything));
+                     } else {
+                         dlSel.addAll(dlIds(everything));
+                     }
+                     showDownload(false);
+                 });
+                 allBtn.setOnLongClickListener(v -> {
+                     Ui.choose(this, pal, IconView.CHECK, Lang.t("Select All", "সব বাছুন"),
+                             new String[]{Lang.t("Select Only Books", "শুধু বই বাছুন")},
+                             new int[]{IconView.BOOK},
+                             which -> {
+                                 if (direct.isEmpty()) {
+                                     Ui.toast(this, pal, Lang.t("No books directly here", "এখানে সরাসরি কোনো বই নেই"), Ui.INFO);
+                                     return;
+                                 }
+                                 dlSel.removeAll(dlIds(everything));
+                                 dlSel.addAll(dlIds(direct));
+                                 showDownload(false);
+                             });
+                     return true;
+                 });
                  LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(MATCH, WRAP);
                  alp.bottomMargin = dp(12);
                  body.addView(allBtn, alp);
@@ -5494,7 +5571,7 @@ jobs:
                      }
                  }
                  for (final Store.Folder f : store.foldersIn(dlCat, dlFolder)) {
-                     body.addView(dlRow(f.name, IconView.BOOK, dlBooksOfFolder(f), () -> {
+                     body.addView(dlRow(f.name, IconView.FOLDER, dlBooksOfFolder(f), () -> {
                          dlFolder = f.id;
                          showDownload(false);
                      }));
@@ -5628,8 +5705,8 @@ jobs:
          private void dlRefreshBar() {
              dlBar.removeAllViews();
              int n = dlSel.size();
-             TextView b = Ui.button(this, pal, n == 0 ? Lang.t("Download", "ডাউনলোড")
-                     : Lang.t("Download (" + Palette.bn(n) + ")", "ডাউনলোড (" + Palette.bn(n) + ")"), n == 0 ? 0 : 1);
+             String barLabel = dlShare ? Lang.t("Share", "শেয়ার") : Lang.t("Download", "ডাউনলোড");
+             TextView b = Ui.button(this, pal, n == 0 ? barLabel : barLabel + " (" + Palette.bn(n) + ")", n == 0 ? 0 : 1);
              b.setOnClickListener(v -> {
                  ArrayList<Store.Book> chosen = new ArrayList<Store.Book>();
                  for (Store.Book k : store.books) {
@@ -5641,12 +5718,62 @@ jobs:
                      Ui.toast(this, pal, Lang.t("Select books first", "আগে বই বাছুন"), Ui.INFO);
                      return;
                  }
-                 dlStart(chosen);
+                 if (dlShare) {
+                     shareBooks(chosen);
+                 } else {
+                     dlStart(chosen);
+                 }
              });
              dlBar.addView(b, new LinearLayout.LayoutParams(MATCH, WRAP));
              dlBar.setVisibility(View.VISIBLE);
          }
 
+
+         /** বাছা বইগুলো অন্য অ্যাপে (WhatsApp, Messenger, Telegram, ইমেইল ইত্যাদি) পাঠায়। আসল ফাইলটিই যায়, তাই মান একটুও কমে না। */
+         private void shareBooks(ArrayList<Store.Book> list) {
+             ArrayList<android.net.Uri> uris = new ArrayList<android.net.Uri>();
+             String mime = null;
+             for (Store.Book b : list) {
+                 java.io.File f = new java.io.File(b.file);
+                 if (!f.exists()) {
+                     continue;
+                 }
+                 String ext = "";
+                 int dot = f.getName().lastIndexOf('.');
+                 if (dot >= 0) {
+                     ext = f.getName().substring(dot);
+                 }
+                 String base = b.title.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+                 if (base.isEmpty()) {
+                     base = "book";
+                 }
+                 String name = base.toLowerCase().endsWith(ext.toLowerCase()) ? base : base + ext;
+                 String m = ext.isEmpty() ? null : android.webkit.MimeTypeMap.getSingleton()
+                         .getMimeTypeFromExtension(ext.substring(1).toLowerCase());
+                 if (m == null) {
+                     m = "application/octet-stream";
+                 }
+                 mime = mime == null ? m : (mime.equals(m) ? mime : "*/*");
+                 uris.add(ShareProvider.uriFor(f, name));
+             }
+             if (uris.isEmpty()) {
+                 Ui.toast(this, pal, Lang.t("Book file not found", "বইয়ের ফাইল পাওয়া যায়নি"), Ui.WARN);
+                 return;
+             }
+             Intent it = new Intent(uris.size() == 1 ? Intent.ACTION_SEND : Intent.ACTION_SEND_MULTIPLE);
+             it.setType(mime);
+             if (uris.size() == 1) {
+                 it.putExtra(Intent.EXTRA_STREAM, uris.get(0));
+             } else {
+                 it.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+             }
+             it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+             try {
+                 startActivity(Intent.createChooser(it, Lang.t("Share", "শেয়ার")));
+             } catch (Exception e) {
+                 Ui.toast(this, pal, Lang.t("No app found to share with", "শেয়ার করার মতো অ্যাপ পাওয়া যায়নি"), Ui.WARN);
+             }
+         }
 
          /** পুরোনো Android হলে আগে অনুমতি চায়, তারপর ডাউনলোড করে। */
          private void dlStart(ArrayList<Store.Book> chosen) {
@@ -5838,7 +5965,7 @@ jobs:
              }
              for (final Store.Folder f : folders) {
                  names.add(f.name);
-                 icons.add(IconView.BOOK);
+                 icons.add(IconView.FOLDER);
                  acts.add(() -> sortFolder(f, mode, () -> sortCat(c, mode, back)));
              }
              names.add(Lang.t("Back", "ফিরে যান"));
@@ -5859,14 +5986,14 @@ jobs:
              ArrayList<Integer> icons = new ArrayList<Integer>();
              ArrayList<Runnable> acts = new ArrayList<Runnable>();
              names.add(f.name + Lang.t(" (this folder)", " (এই ফোল্ডার)"));
-             icons.add(IconView.BOOK);
+             icons.add(IconView.FOLDER);
              acts.add(() -> {
                  store.sortPage(f.cat, f.id, mode);
                  sortDone();
              });
              for (final Store.Folder k : subs) {
                  names.add(k.name);
-                 icons.add(IconView.BOOK);
+                 icons.add(IconView.FOLDER);
                  acts.add(() -> sortFolder(k, mode, () -> sortFolder(f, mode, back)));
              }
              names.add(Lang.t("Back", "ফিরে যান"));
@@ -8950,6 +9077,105 @@ jobs:
      mvv9G8BsOvzljzfaKbqorZ7d+LJfPvDU928VAnvsz//y3voAGeFVD9zzEOvBnTbvMn388Y9//fLL
      v6tO+y1/mRf31wCQEd76/fd97esfp+eyV3/08nef5cpu6cS5vxg8fP4PI6UbcaSaJtkAAAAASUVO
      RK5CYII=
+     BOIGHOR_EOF
+     cat > app/src/main/java/com/boighor/app/ShareProvider.java <<'BOIGHOR_EOF'
+     package com.boighor.app;
+
+     import android.content.ContentProvider;
+     import android.content.ContentValues;
+     import android.database.Cursor;
+     import android.database.MatrixCursor;
+     import android.net.Uri;
+     import android.os.ParcelFileDescriptor;
+     import android.provider.OpenableColumns;
+     import android.webkit.MimeTypeMap;
+
+     import java.io.File;
+     import java.io.FileNotFoundException;
+
+     /**
+      * শেয়ারের সময় বইয়ের আসল ফাইলটি (একটুও না বদলে, কোনো কমপ্রেস ছাড়া) অন্য অ্যাপকে পড়তে দেয়।
+      * শুধু অ্যাপের নিজের বইয়ের ফোল্ডারের ফাইল দেওয়া হয়।
+      */
+     public class ShareProvider extends ContentProvider {
+         static final String AUTH = "com.boighor.app.share";
+
+         static Uri uriFor(File f, String name) {
+             return new Uri.Builder().scheme("content").authority(AUTH)
+                     .appendPath(name).appendQueryParameter("p", f.getAbsolutePath()).build();
+         }
+
+         private File fileOf(Uri u) throws FileNotFoundException {
+             try {
+                 String p = u.getQueryParameter("p");
+                 if (p == null) {
+                     throw new FileNotFoundException();
+                 }
+                 File f = new File(p).getCanonicalFile();
+                 File root = new File(getContext().getFilesDir(), "boighor").getCanonicalFile();
+                 if (!f.getPath().startsWith(root.getPath() + File.separator) || !f.isFile()) {
+                     throw new FileNotFoundException();
+                 }
+                 return f;
+             } catch (java.io.IOException e) {
+                 throw new FileNotFoundException();
+             }
+         }
+
+         @Override
+         public boolean onCreate() {
+             return true;
+         }
+
+         @Override
+         public ParcelFileDescriptor openFile(Uri u, String mode) throws FileNotFoundException {
+             return ParcelFileDescriptor.open(fileOf(u), ParcelFileDescriptor.MODE_READ_ONLY);
+         }
+
+         @Override
+         public Cursor query(Uri u, String[] proj, String sel, String[] args, String sort) {
+             try {
+                 File f = fileOf(u);
+                 String[] cols = proj != null ? proj : new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE};
+                 Object[] row = new Object[cols.length];
+                 for (int i = 0; i < cols.length; i++) {
+                     if (OpenableColumns.DISPLAY_NAME.equals(cols[i])) {
+                         row[i] = u.getLastPathSegment();
+                     } else if (OpenableColumns.SIZE.equals(cols[i])) {
+                         row[i] = f.length();
+                     }
+                 }
+                 MatrixCursor c = new MatrixCursor(cols);
+                 c.addRow(row);
+                 return c;
+             } catch (FileNotFoundException e) {
+                 return null;
+             }
+         }
+
+         @Override
+         public String getType(Uri u) {
+             String n = u.getLastPathSegment();
+             int dot = n == null ? -1 : n.lastIndexOf('.');
+             String m = dot < 0 ? null : MimeTypeMap.getSingleton().getMimeTypeFromExtension(n.substring(dot + 1).toLowerCase());
+             return m == null ? "application/octet-stream" : m;
+         }
+
+         @Override
+         public Uri insert(Uri u, ContentValues v) {
+             return null;
+         }
+
+         @Override
+         public int delete(Uri u, String s, String[] a) {
+             return 0;
+         }
+
+         @Override
+         public int update(Uri u, ContentValues v, String s, String[] a) {
+             return 0;
+         }
+     }
      BOIGHOR_EOF
      cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'BOIGHOR_EOF'
      <?xml version="1.0" encoding="utf-8"?>
