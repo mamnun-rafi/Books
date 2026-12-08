@@ -614,6 +614,8 @@ jobs:
          static final int CLOSE = 31;
          // আপলোড (ওপরমুখী তীর + ট্রে)
          static final int UPLOAD = 32;
+         // ক্লাউড (ওপর-নিচ তীর) ও কাগজের প্লেন (পাঠানো)
+         static final int CLOUD = 33, SEND = 34;
 
          private int kind;
          private int color;
@@ -940,6 +942,29 @@ jobs:
                      line(c, 0f, 1.2f, 0f, -0.6f);
                      poly(c, false, -0.7f, 0.05f, 0f, -0.7f, 0.7f, 0.05f);
                      line(c, -1.2f, -1.3f, 1.2f, -1.3f);
+                     break;
+
+                 case CLOUD: {   // ক্লাউড + নিচমুখী ও ওপরমুখী তীর
+                     path.reset();
+                     path.moveTo(px(-1.0f), py(0.1f));
+                     rf.set(px(0.4f), py(-1.1f), px(1.6f), py(0.1f));
+                     path.arcTo(rf, 90f, -190f);
+                     rf.set(px(-0.9f), py(-1.9f), px(0.9f), py(-0.1f));
+                     path.arcTo(rf, -5.8f, -168.4f);
+                     rf.set(px(-1.6f), py(-1.1f), px(-0.4f), py(0.1f));
+                     path.arcTo(rf, -80f, -190f);
+                     path.close();
+                     c.drawPath(path, p);
+                     line(c, -0.65f, 0.5f, -0.65f, 1.7f);
+                     head(c, -0.65f, 1.7f, 0f, 1f);
+                     line(c, 0.65f, 1.7f, 0.65f, 0.5f);
+                     head(c, 0.65f, 0.5f, 0f, -1f);
+                     break;
+                 }
+
+                 case SEND:   // কাগজের প্লেন (পাঠানো)
+                     poly(c, true, 1.26f, -1.26f, -1.26f, -0.15f, -0.26f, 0.37f, 0.22f, 1.23f);
+                     line(c, 1.26f, -1.26f, -0.26f, 0.37f);
                      break;
 
                  case TEXT:   // লেখা: বড় "T"
@@ -5407,17 +5432,7 @@ jobs:
                  return true;
              });
              body.addView(editRow);
-             View dlRow0 = menuRow(Lang.t("Download/Upload", "ডাউনলোড/আপলোড"), "", v -> {
-                 if (dlShare) {   // শেয়ার মোড থেকে ফিরলে আগের বাছাই বাদ
-                     dlShare = false;
-                     dlSel.clear();
-                 }
-                 showDownload();
-             });
-             dlRow0.setOnLongClickListener(v -> {   // চেপে ধরলে: Share to Others / Upload in Drive
-                 showShareMenu();
-                 return true;
-             });
+             View dlRow0 = menuRow(Lang.t("Import / Export", "ইমপোর্ট / এক্সপোর্ট"), "", v -> showImportExportMenu());
              body.addView(dlRow0);
              int n = store.trashList().size();
              body.addView(menuRow(Lang.t("Trash", "ট্র্যাশ"),
@@ -5442,15 +5457,22 @@ jobs:
 
          private ArrayList<Store.Book> dlPending = null;
 
-         /** Download/Upload চেপে ধরলে: অন্যদের সাথে শেয়ার, অথবা ড্রাইভে আপলোড (এখনো আসেনি)। */
-         private void showShareMenu() {
-             Ui.choose(this, pal, IconView.DOWNLOAD, Lang.t("Download/Upload", "ডাউনলোড/আপলোড"),
+         /** Import / Export চাপলে: ফোনে এক্সপোর্ট, অন্যদের সাথে এক্সপোর্ট (শেয়ার), অথবা ড্রাইভ (এখনো আসেনি)। */
+         private void showImportExportMenu() {
+             Ui.choose(this, pal, IconView.CLOUD, Lang.t("Import / Export", "ইমপোর্ট / এক্সপোর্ট"),
                      new String[]{
-                             Lang.t("Share to Others", "অন্যদের সাথে শেয়ার"),
-                             Lang.t("Upload in Drive", "ড্রাইভে আপলোড")},
-                     new int[]{IconView.ARROW, IconView.UPLOAD},
+                             Lang.t("Export to Phone", "ফোনে এক্সপোর্ট"),
+                             Lang.t("Export to Others", "অন্যদের কাছে এক্সপোর্ট"),
+                             Lang.t("Import/Export to Drive", "ড্রাইভে ইমপোর্ট/এক্সপোর্ট")},
+                     new int[]{IconView.DOWNLOAD, IconView.SEND, IconView.CLOUD},
                      which -> {
-                         if (which == 0) {
+                         if (which == 0) {   // আগের Download চাপার হুবহু একই কাজ
+                             if (dlShare) {   // শেয়ার মোড থেকে ফিরলে আগের বাছাই বাদ
+                                 dlShare = false;
+                                 dlSel.clear();
+                             }
+                             showDownload();
+                         } else if (which == 1) {   // আগের Share to Others এর হুবহু একই কাজ
                              if (!dlShare) {
                                  dlShare = true;
                                  dlSel.clear();
@@ -5495,8 +5517,8 @@ jobs:
              } else if (!dlCat.isEmpty() && store.cat(dlCat) != null) {
                  title.setText(store.fullName(store.cat(dlCat)));
              } else {
-                 title.setText(dlShare ? Lang.t("Share to Others", "অন্যদের সাথে শেয়ার")
-                         : Lang.t("Download/Upload", "ডাউনলোড/আপলোড"));
+                 title.setText(dlShare ? Lang.t("Export to Others", "অন্যদের কাছে এক্সপোর্ট")
+                         : Lang.t("Export to Phone", "ফোনে এক্সপোর্ট"));
              }
              body.removeAllViews();
 
