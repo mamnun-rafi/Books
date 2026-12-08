@@ -37,8 +37,8 @@ jobs:
                   applicationId 'com.boighor.app'
                   minSdk 26
                   targetSdk 34
-                  versionCode 10
-                  versionName '10.0'
+                  versionCode 11
+                  versionName '11.0'
               }
 
               // স্থায়ী সই-চাবি: এতে পরের আপডেটগুলো পুরোনো অ্যাপের ওপরেই ইনস্টল হবে, বই মুছবে না
@@ -5391,7 +5391,7 @@ jobs:
                       return true;
                   });
                   body.addView(editRow);
-                  body.addView(menuRow(Lang.t("Download to Phone", "ফোনে ডাউনলোড"), "", v -> showDownload()));
+                  body.addView(menuRow(Lang.t("Download", "ডাউনলোড"), "", v -> showDownload()));
                   int n = store.trashList().size();
                   body.addView(menuRow(Lang.t("Trash", "ট্র্যাশ"),
                           n == 0 ? Lang.t("Empty", "খালি")
@@ -5433,7 +5433,6 @@ jobs:
               private void showDownload() {
                   dlCat = "";
                   dlFolder = "";
-                  dlSel.clear();
                   showDownload(true);
               }
 
@@ -5443,16 +5442,37 @@ jobs:
                   inTrash = false;
                   inLang = false;
                   emptyAll.setVisibility(View.GONE);
-                  boolean root = dlCat.isEmpty() && dlFolder.isEmpty();
-                  dlBack.setVisibility(root ? View.GONE : View.VISIBLE);
+                  dlBack.setVisibility(View.VISIBLE);
                   if (!dlFolder.isEmpty() && store.folder(dlFolder) != null) {
                       title.setText(store.folder(dlFolder).name);
                   } else if (!dlCat.isEmpty() && store.cat(dlCat) != null) {
                       title.setText(store.fullName(store.cat(dlCat)));
                   } else {
-                      title.setText(Lang.t("Download to Phone", "ফোনে ডাউনলোড"));
+                      title.setText(Lang.t("Download", "ডাউনলোড"));
                   }
                   body.removeAllViews();
+
+                  // এই ধাপের সবকিছু (ভিতরের সব স্তরসহ) এক চাপে ডাউনলোড
+                  final ArrayList<Store.Book> everything = new ArrayList<Store.Book>();
+                  String allLabel = Lang.t("Download all", "সব ডাউনলোড");
+                  if (!dlFolder.isEmpty() && store.folder(dlFolder) != null) {
+                      everything.addAll(dlBooksOfFolder(store.folder(dlFolder)));
+                      allLabel = Lang.t("Download entire folder", "পুরো ফোল্ডার ডাউনলোড");
+                  } else if (!dlCat.isEmpty()) {
+                      everything.addAll(dlBooksOfCat(dlCat));
+                      allLabel = Lang.t("Download entire category", "পুরো বিভাগ ডাউনলোড");
+                  } else {
+                      for (Store.Cat c : store.children("")) {
+                          everything.addAll(dlBooksOfCat(c.id));
+                      }
+                  }
+                  if (!everything.isEmpty()) {
+                      TextView allBtn = Ui.button(this, pal, allLabel + " (" + Palette.bn(everything.size()) + ")", 0);
+                      allBtn.setOnClickListener(v -> dlStart(everything));
+                      LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(MATCH, WRAP);
+                      alp.bottomMargin = dp(12);
+                      body.addView(allBtn, alp);
+                  }
 
                   int rows = 0;
                   if (dlCat.isEmpty()) {
@@ -5621,19 +5641,24 @@ jobs:
                           Ui.toast(this, pal, Lang.t("Select books first", "আগে বই বাছুন"), Ui.INFO);
                           return;
                       }
-                      if (android.os.Build.VERSION.SDK_INT < 29
-                              && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                              != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                          dlPending = chosen;
-                          requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 77);
-                          return;
-                      }
-                      downloadBooks(chosen);
+                      dlStart(chosen);
                   });
                   dlBar.addView(b, new LinearLayout.LayoutParams(MATCH, WRAP));
                   dlBar.setVisibility(View.VISIBLE);
               }
 
+
+              /** পুরোনো Android হলে আগে অনুমতি চায়, তারপর ডাউনলোড করে। */
+              private void dlStart(ArrayList<Store.Book> chosen) {
+                  if (android.os.Build.VERSION.SDK_INT < 29
+                          && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                          != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                      dlPending = chosen;
+                      requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 77);
+                      return;
+                  }
+                  downloadBooks(chosen);
+              }
 
               @Override
               public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
@@ -5677,7 +5702,7 @@ jobs:
                           }
                           Ui.toast(this, pal, m, fb > 0 ? Ui.WARN : Ui.OK);
                           if (inDl) {
-                              dlSel.clear();
+                              dlSel.removeAll(dlIds(list));
                               showDownload(false);
                           }
                       });
