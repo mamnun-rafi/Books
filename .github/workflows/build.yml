@@ -1253,16 +1253,16 @@ jobs:
              root.setBackgroundColor(pal.homeBg);
              root.setFitsSystemWindows(true);
              root.setPadding(dp(28), dp(24), dp(28), dp(24));
-             root.addView(Palette.tv(this, Lang.t("A few permissions are needed", "কয়েকটি অনুমতি দরকার"), 24, pal.text, true));
-             TextView why = Palette.tv(this, Lang.t("To start the app, please allow the following:", "অ্যাপ চালু করতে নিচের অনুমতিগুলো দিতে হবে:"), 15, pal.muted, false);
+             root.addView(Palette.tv(this, Lang.t("A few permissions are needed", "কয়েকটি অনুমতি দরকার"), 24, pal.body, false));
+             TextView why = Palette.tv(this, Lang.t("To start the app, please allow the following:", "অ্যাপ চালু করতে নিচের অনুমতিগুলো দিতে হবে:"), 15, pal.sub, false);
              why.setPadding(0, dp(10), 0, dp(14));
              root.addView(why);
              for (String p : miss) {
-                 TextView t = Palette.tv(this, "• " + Permissions.reason(p), 16, pal.text, false);
+                 TextView t = Palette.tv(this, "• " + Permissions.reason(p), 16, pal.body, false);
                  t.setPadding(0, dp(4), 0, dp(4));
                  root.addView(t);
              }
-             TextView must = Palette.tv(this, Lang.t("The app cannot run without all of these permissions.", "সবগুলো অনুমতি না দিলে অ্যাপ চলবে না।"), 14, pal.muted, true);
+             TextView must = Palette.tv(this, Lang.t("The app cannot run without all of these permissions.", "সবগুলো অনুমতি না দিলে অ্যাপ চলবে না।"), 14, pal.sub, true);
              must.setPadding(0, dp(16), 0, dp(20));
              root.addView(must);
              final boolean goSettings = blocked;
@@ -1343,7 +1343,7 @@ jobs:
          /** ওপরের লাইন সাজায়: লোগো ও নাম, ডানে ＋ বোতাম। এডিটে ＋ এর জায়গায় "সিলেক্ট" বোতাম (ডান কোনায়)। */
          private void renderHead() {
              head.removeAllViews();
-             TextView title = Palette.tv(this, Lang.t("Book Shelf", "বুক সেলফ"), 26, pal.text, true);
+             TextView title = Palette.tv(this, Lang.t("Book Shelf", "বুক সেলফ"), 26, pal.title, true);
              title.setPadding(dp(10), dp(8), dp(12), dp(8));
              final GestureDetector titleTap = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
                  @Override
@@ -1456,7 +1456,7 @@ jobs:
          private View chip(final Store.Cat cat, ArrayList<Store.Cat> path, int level) {
              boolean on = sel.equals(cat.id);
              boolean anc = !on && inPath(path, cat.id);   // বাছা বিভাগের বাইরের (মূল) বিভাগ
-             TextView t = Palette.tv(this, cat.name, level == 0 ? 15 : 14, on ? pal.onAccent : pal.text, on || anc);
+             TextView t = Palette.tv(this, cat.name, level == 0 ? 15 : 14, on ? pal.onAccent : pal.title, on || anc);
              t.setGravity(Gravity.CENTER);
              t.setPadding(dp(18), 0, dp(18), 0);
              t.setBackground(pal.box(this, on ? pal.accent : pal.card, (on || anc) ? pal.accent : pal.line, 20));
@@ -1614,7 +1614,7 @@ jobs:
                              "এই বিভাগে এখনো বই নেই।\nওপরের ＋ চেপে বই যোগ করুন।");
                  }
                  if (msg != null) {
-                     TextView e = Palette.tv(this, msg, 16, pal.muted, false);
+                     TextView e = Palette.tv(this, msg, 16, pal.sub, false);
                      e.setGravity(Gravity.CENTER);
                      e.setPadding(dp(24), dp(56), dp(24), dp(24));
                      listBox.addView(e, new LinearLayout.LayoutParams(MATCH, WRAP));
@@ -1640,7 +1640,7 @@ jobs:
              final FrameLayout row = new FrameLayout(this);
              row.setBackground(pal.bookBox(this, 14));   // হালকা থিমে দুই রঙের, গাঢ় থিমে আগের মতো
              row.setTag(b.id);                           // অ্যানিমেশনে সারিটি খুঁজে পেতে
-             TextView t = Palette.tv(this, b.title, 16, pal.text, true);
+             TextView t = Palette.tv(this, b.title, 16, pal.title, true);
              t.setPadding(dp(16), dp(16), selecting ? dp(56) : dp(16), dp(16));
              row.addView(t, new FrameLayout.LayoutParams(MATCH, WRAP));
              if (selecting) {
@@ -1662,7 +1662,7 @@ jobs:
              FrameLayout row = new FrameLayout(this);
              row.setBackground(pal.bookBox(this, 14));
              row.setTag(f.id);
-             TextView t = Palette.tv(this, f.name, 16, pal.text, true);
+             TextView t = Palette.tv(this, f.name, 16, pal.title, true);
              t.setPadding(dp(16), dp(16), dp(16), dp(16));
              row.addView(t, new FrameLayout.LayoutParams(MATCH, WRAP));
              if (SHOW_FOLDER_ICON) {
@@ -1700,7 +1700,7 @@ jobs:
                  }
                  sb.append(p.name);
              }
-             TextView name = Palette.tv(this, sb.toString(), 16, pal.text, true);
+             TextView name = Palette.tv(this, sb.toString(), 16, pal.title, true);
              name.setSingleLine(true);
              name.setEllipsize(TextUtils.TruncateAt.START);
              name.setPadding(dp(12), 0, 0, 0);
@@ -2396,13 +2396,13 @@ jobs:
              top.setGravity(Gravity.CENTER_VERTICAL);
              if (selecting) {
                  TextView count = Palette.tv(this, Lang.t(Palette.bn(picked.size()) + " selected",
-                         Palette.bn(picked.size()) + " টি বাছা হয়েছে"), 15, pal.text, true);
+                         Palette.bn(picked.size()) + " টি বাছা হয়েছে"), 15, pal.body, false);
                  top.addView(count, new LinearLayout.LayoutParams(0, WRAP, 1f));
                  TextView all = Ui.button(this, pal, allPicked() ? Lang.t("Cancel all", "সব বাতিল") : Lang.t("Select all", "সব সিলেক্ট"), 0);
                  all.setOnClickListener(v -> toggleAll());
                  top.addView(all, new LinearLayout.LayoutParams(WRAP, WRAP));
              } else {
-                 TextView hint = Palette.tv(this, Lang.t("Hold and drag to arrange", "চেপে ধরে টেনে সাজান"), 13, pal.muted, false);
+                 TextView hint = Palette.tv(this, Lang.t("Hold and drag to arrange", "চেপে ধরে টেনে সাজান"), 13, pal.sub, false);
                  top.addView(hint, new LinearLayout.LayoutParams(0, WRAP, 1f));
              }
              editBar.addView(top, new LinearLayout.LayoutParams(MATCH, WRAP));
@@ -2642,6 +2642,9 @@ jobs:
      final class Palette {
          final boolean dark;
          final int bg, card, line, text, muted, accent, onAccent;
+         // নরম রং: title = বইয়ের/বিভাগের/সেটিংসের নাম (একটু উজ্জ্বল), body = বাকি লেখা, sub = হালকা ছোট লেখা।
+         // text/muted আগের মতোই থাকে, কারণ PDF-এর টুলসের লেখা সেগুলো ব্যবহার করে।
+         final int title, body, sub;
          final int homeBg, bookTop, bookBottom, bookLine;   // হোম পেজের পেছন ও বইয়ের সারির রং
 
          Palette(boolean dark) {
@@ -2654,6 +2657,9 @@ jobs:
                  muted = 0xFF9EA3AB;
                  accent = 0xFF3A3A40;      // গাঢ় থিমে সবুজ নয়, ধূসর
                  onAccent = 0xFFF2F3F5;
+                 title = 0xFFD2D5DA;
+                 body = 0xFFB4B8BF;
+                 sub = 0xFF7F848C;
                  homeBg = bg;          // গাঢ় থিমে হোম পেজ আগের মতোই
                  bookTop = card;
                  bookBottom = card;
@@ -2666,6 +2672,9 @@ jobs:
                  muted = 0xFF6B6F76;
                  accent = 0xFF1F7A5C;
                  onAccent = 0xFFFFFFFF;
+                 title = 0xFF2A2C30;
+                 body = 0xFF45484E;
+                 sub = 0xFF70747B;
                  homeBg = 0xFFF0F0EC;       // হালকা থিমে হোম পেজের পেছন: সামান্য off-white (বইয়ের ধূসরের সঙ্গে মেলে)
                  bookTop = 0xFFF6F6F4;      // আগের পেছনের রং এখন বইয়ের ওপরের অংশে
                  bookBottom = 0xFFE6E6DF;   // নিচের অংশ একটু গাঢ়, যাতে সাদা পেছন থেকে বই আলাদা বোঝা যায়
@@ -2734,7 +2743,7 @@ jobs:
              t.setTextSize(sp);
              t.setTextColor(color);
              if (bold) {
-                 t.setTypeface(Typeface.DEFAULT_BOLD);
+                 t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));   // মোটা বোল্ড নয়, মাঝারি ওজন
              }
              return t;
          }
@@ -3328,6 +3337,21 @@ jobs:
                  if (bm != null) {
                      base.put(key(i), bm);
                  }
+             }
+             if (bm == null && pageDir != null) {
+                 // নতুন ধারালো ছবি তৈরি না হওয়া পর্যন্ত আগের সংস্করণের সেভ করা ছবি দেখায়, তাই ফাঁকা পাতা বা অপেক্ষা থাকে না
+                 final String oldKey = bookKey + "@old:" + i;
+                 bm = base.get(oldKey);
+                 if (bm == null) {
+                     int ow = PageCache.screenWidth(getContext());
+                     if (ow != baseW) {
+                         bm = PageCache.readDisk(PageCache.file(pageDir, ow, i));
+                         if (bm != null) {
+                             base.put(oldKey, bm);
+                         }
+                     }
+                 }
+                 requestBase(i);
              }
              if (bm != null) {
                  c.drawBitmap(bm, null, dst, bp);
@@ -4849,7 +4873,7 @@ jobs:
              bar.addView(pal.iconButton(this, IconView.BACK, Lang.t("Back", "ফিরে যান"), v -> finish()),
                      new LinearLayout.LayoutParams(dp(40), dp(40)));
 
-             TextView title = Palette.tv(this, book.title, 16, pal.text, true);
+             TextView title = Palette.tv(this, book.title, 16, pal.title, true);
              title.setSingleLine(true);
              title.setEllipsize(TextUtils.TruncateAt.END);
              title.setPadding(dp(12), 0, dp(8), 0);
@@ -5339,6 +5363,7 @@ jobs:
 
          private TextView label(String s) {
              TextView t = Palette.tv(this, s, 12, pal.muted, true);
+             t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);   // PDF টুলসের লেখা আগের মতোই
              t.setPadding(dp(6), dp(8), 0, dp(4));
              return t;
          }
@@ -5456,7 +5481,7 @@ jobs:
              bar.setPadding(dp(12), dp(12), dp(16), dp(8));
              bar.addView(pal.iconButton(this, IconView.BACK, Lang.t("Back", "ফিরে যান"), v -> goBack()),
                      new LinearLayout.LayoutParams(dp(40), dp(40)));
-             title = Palette.tv(this, Lang.t("Settings", "সেটিংস"), 22, pal.text, true);
+             title = Palette.tv(this, Lang.t("Settings", "সেটিংস"), 22, pal.title, true);
              title.setPadding(dp(14), 0, dp(8), 0);
              bar.addView(title, new LinearLayout.LayoutParams(0, WRAP, 1f));
              emptyAll = Ui.button(this, pal, Lang.t("Empty all", "সব মুছুন"), 0);
@@ -5710,7 +5735,7 @@ jobs:
                  }
              }
              if (rows == 0) {
-                 TextView e = Palette.tv(this, Lang.t("Nothing here.", "এখানে কিছু নেই।"), 16, pal.muted, false);
+                 TextView e = Palette.tv(this, Lang.t("Nothing here.", "এখানে কিছু নেই।"), 16, pal.sub, false);
                  e.setGravity(Gravity.CENTER);
                  e.setPadding(0, dp(60), 0, 0);
                  body.addView(e, new LinearLayout.LayoutParams(MATCH, WRAP));
@@ -5727,7 +5752,7 @@ jobs:
              if (icon >= 0) {
                  row.addView(new IconView(this, icon, pal.text), new LinearLayout.LayoutParams(dp(22), dp(22)));
              }
-             TextView t = Palette.tv(this, label, 16, pal.text, true);
+             TextView t = Palette.tv(this, label, 16, pal.title, true);
              t.setPadding(icon >= 0 ? dp(12) : 0, 0, dp(8), 0);
              row.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1f));
 
@@ -5754,7 +5779,7 @@ jobs:
              });
              row.addView(hit, new LinearLayout.LayoutParams(dp(46), dp(40)));
              if (open != null) {
-                 row.addView(Palette.tv(this, "›", 20, pal.muted, false));
+                 row.addView(Palette.tv(this, "›", 20, pal.sub, false));
                  row.setOnClickListener(v -> open.run());
              } else {
                  row.setOnClickListener(v -> hit.performClick());
@@ -6135,7 +6160,7 @@ jobs:
              row.setGravity(Gravity.CENTER_VERTICAL);
              row.setPadding(dp(16), dp(18), dp(16), dp(18));
              row.setBackground(pal.box(this, pal.card, pal.line, 14));
-             row.addView(Palette.tv(this, Lang.t("Dark theme", "গাঢ় থিম"), 16, pal.text, true), new LinearLayout.LayoutParams(0, WRAP, 1f));
+             row.addView(Palette.tv(this, Lang.t("Dark theme", "গাঢ় থিম"), 16, pal.title, true), new LinearLayout.LayoutParams(0, WRAP, 1f));
 
              FrameLayout track = new FrameLayout(this);
              track.setBackground(pal.box(this, pal.dark ? pal.text : pal.line, 0, 15));
@@ -6163,8 +6188,8 @@ jobs:
              row.setGravity(Gravity.CENTER_VERTICAL);
              row.setPadding(dp(16), dp(18), dp(16), dp(18));
              row.setBackground(pal.box(this, pal.card, pal.line, 14));
-             row.addView(Palette.tv(this, label, 16, pal.text, true), new LinearLayout.LayoutParams(0, WRAP, 1f));
-             row.addView(Palette.tv(this, info.isEmpty() ? "›" : info + "  ›", info.isEmpty() ? 20 : 14, pal.muted, false));
+             row.addView(Palette.tv(this, label, 16, pal.title, true), new LinearLayout.LayoutParams(0, WRAP, 1f));
+             row.addView(Palette.tv(this, info.isEmpty() ? "›" : info + "  ›", info.isEmpty() ? 20 : 14, pal.sub, false));
              row.setOnClickListener(l);
              LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
              lp.bottomMargin = dp(10);
@@ -6192,9 +6217,9 @@ jobs:
              row.setGravity(Gravity.CENTER_VERTICAL);
              row.setPadding(dp(16), dp(18), dp(16), dp(18));
              row.setBackground(pal.box(this, pal.card, chosen ? pal.text : pal.line, 14));
-             row.addView(Palette.tv(this, label, 16, pal.text, true), new LinearLayout.LayoutParams(0, WRAP, 1f));
+             row.addView(Palette.tv(this, label, 16, pal.title, true), new LinearLayout.LayoutParams(0, WRAP, 1f));
              if (chosen) {
-                 row.addView(Palette.tv(this, "✓", 18, pal.text, true));
+                 row.addView(Palette.tv(this, "✓", 18, pal.body, false));
              }
              row.setOnClickListener(v -> {
                  Lang.set(this, code);
@@ -6218,7 +6243,7 @@ jobs:
              emptyAll.setVisibility(list.isEmpty() ? View.GONE : View.VISIBLE);
 
              if (list.isEmpty()) {
-                 TextView e = Palette.tv(this, Lang.t("Trash is empty.\nDeleted books are kept here.", "ট্র্যাশ খালি।\nমোছা বইগুলো এখানে জমা থাকে।"), 16, pal.muted, false);
+                 TextView e = Palette.tv(this, Lang.t("Trash is empty.\nDeleted books are kept here.", "ট্র্যাশ খালি।\nমোছা বইগুলো এখানে জমা থাকে।"), 16, pal.sub, false);
                  e.setGravity(Gravity.CENTER);
                  e.setPadding(dp(24), dp(56), dp(24), dp(24));
                  body.addView(e, new LinearLayout.LayoutParams(MATCH, WRAP));
@@ -6243,11 +6268,11 @@ jobs:
              card.setPadding(dp(16), dp(14), dp(16), dp(14));
              card.setBackground(pal.box(this, pal.card, pal.line, 14));
 
-             card.addView(Palette.tv(this, b.title, 16, pal.text, true));
+             card.addView(Palette.tv(this, b.title, 16, pal.title, true));
 
              String sub = (b.catName == null || b.catName.isEmpty() ? "" : b.catName + " • ")
                      + sizeText(new java.io.File(b.file).length());
-             TextView s = Palette.tv(this, sub, 13, pal.muted, false);
+             TextView s = Palette.tv(this, sub, 13, pal.sub, false);
              s.setPadding(0, dp(4), 0, dp(12));
              card.addView(s);
 
@@ -7337,7 +7362,7 @@ jobs:
          /** ফন্টসহ লেখা। strong = true হলে শিরোনামের মোটা ফন্ট। */
          private static TextView txt(Context c, String s, int sp, int color, boolean strong) {
              TextView t = Palette.tv(c, s, sp, color, false);
-             t.setTypeface(Typeface.create(strong ? FONT_TITLE : FONT_BODY, strong ? Typeface.BOLD : Typeface.NORMAL));
+             t.setTypeface(Typeface.create(strong ? FONT_TITLE : FONT_BODY, Typeface.NORMAL));   // মাঝারি ওজন, বোল্ড নয়
              return t;
          }
 
@@ -7372,7 +7397,7 @@ jobs:
              if (!plain) {
                  t.addView(new IconView(a, icon, p.bg), new LinearLayout.LayoutParams(dp(a, 28), dp(a, 28)));
              }
-             TextView m = txt(a, msg, 14, p.bg, true);
+             TextView m = txt(a, msg, 14, p.bg, false);
              m.setPadding(plain ? dp(a, 6) : dp(a, 8), plain ? dp(a, 8) : 0, 0, plain ? dp(a, 8) : 0);
              t.addView(m, new LinearLayout.LayoutParams(WRAP, WRAP));
 
@@ -7435,7 +7460,7 @@ jobs:
              head.setGravity(Gravity.CENTER_VERTICAL);
              head.setPadding(dp(a, 20), dp(a, 20), dp(a, 20), dp(a, 4));
              head.addView(new IconView(a, icon, iconColor), new LinearLayout.LayoutParams(dp(a, 30), dp(a, 30)));
-             TextView t = txt(a, title, 18, p.text, true);
+             TextView t = txt(a, title, 18, p.title, true);
              t.setPadding(dp(a, 10), 0, 0, 0);
              t.setMaxLines(2);
              t.setEllipsize(TextUtils.TruncateAt.END);
@@ -7460,7 +7485,7 @@ jobs:
 
          /** রেখা-ঘেরা বোতাম ("Cancel")। */
          private static TextView outline(Activity a, Palette p, String label) {
-             TextView b = txt(a, label, 15, p.text, true);
+             TextView b = txt(a, label, 15, p.title, true);
              b.setGravity(Gravity.CENTER);
              b.setPadding(dp(a, 16), dp(a, 12), dp(a, 16), dp(a, 12));
              b.setBackground(p.box(a, p.card, p.line, 22));
@@ -7484,7 +7509,7 @@ jobs:
           * style: 0 = সাধারণ (রেখা-ঘেরা), 1 = মূল বোতাম, 2 = মোছার বোতাম (লাল)।
           */
          static TextView button(Context c, Palette p, String label, int style) {
-             TextView b = Palette.tv(c, label, 15, p.text, true);
+             TextView b = Palette.tv(c, label, 15, p.title, true);
              b.setGravity(Gravity.CENTER);
              b.setPadding(dp(c, 18), dp(c, 11), dp(c, 18), dp(c, 11));
              if (style == 1) {
@@ -7512,7 +7537,7 @@ jobs:
          static void confirm(Activity a, Palette p, int icon, String title, String msg, String yes, String no,
                              boolean strong, final Runnable onYes) {
              Shell sh = shell(a, p, icon, strong ? RED : p.text, title);
-             TextView m = txt(a, msg, 15, p.muted, false);
+             TextView m = txt(a, msg, 15, p.sub, false);
              m.setLineSpacing(0f, 1.15f);
              m.setPadding(0, dp(a, 4), 0, dp(a, 20));
              sh.body.addView(m);
@@ -7542,7 +7567,7 @@ jobs:
                            String yes, String initial, final Consumer<String> onOk) {
              Shell sh = shell(a, p, icon, p.text, title);
              if (msg != null) {
-                 TextView m = txt(a, msg, 14, p.muted, false);
+                 TextView m = txt(a, msg, 14, p.sub, false);
                  m.setPadding(0, dp(a, 4), 0, dp(a, 10));
                  sh.body.addView(m);
              }
@@ -7554,7 +7579,7 @@ jobs:
                  et.setSelection(et.getText().length());
              }
              et.setTextSize(16);
-             et.setTextColor(p.text);
+             et.setTextColor(p.body);
              et.setHintTextColor(p.muted);
              et.setTypeface(Typeface.create(FONT_BODY, Typeface.NORMAL));
              et.setBackground(p.box(a, p.bg, p.line, 14));
@@ -7604,16 +7629,16 @@ jobs:
              for (int i = 0; i < items.length; i++) {
                  final int idx = i;
                  int icon = (icons != null && i < icons.length) ? icons[i] : IconView.FOLDER;
-                 int color = icon == IconView.TRASH ? RED : p.text;
+                 int color = icon == IconView.TRASH ? RED : p.body;
                  LinearLayout row = new LinearLayout(a);
                  row.setGravity(Gravity.CENTER_VERTICAL);
                  row.setPadding(dp(a, 14), dp(a, 12), dp(a, 14), dp(a, 12));
                  row.setBackground(p.box(a, p.bg, p.line, 16));
                  row.addView(new IconView(a, icon, color), new LinearLayout.LayoutParams(dp(a, 28), dp(a, 28)));
-                 TextView t = txt(a, items[i], 16, color, true);
+                 TextView t = txt(a, items[i], 16, color, false);
                  t.setPadding(dp(a, 12), 0, dp(a, 8), 0);
                  row.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1f));
-                 row.addView(txt(a, "›", 22, p.muted, false));
+                 row.addView(txt(a, "›", 22, p.sub, false));
                  row.setOnClickListener(v -> {
                      d.dismiss();
                      pick.accept(idx);
@@ -7702,12 +7727,12 @@ jobs:
 
          static Prog progress(Activity a, Palette p, String title) {
              Shell sh = shell(a, p, IconView.BOOK, p.text, title);
-             TextView m = txt(a, Lang.t("Getting ready…", "প্রস্তুত হচ্ছে…"), 14, p.muted, false);
+             TextView m = txt(a, Lang.t("Getting ready…", "প্রস্তুত হচ্ছে…"), 14, p.sub, false);
              m.setPadding(0, dp(a, 4), 0, dp(a, 16));
              sh.body.addView(m);
              BarView bar = new BarView(a, p.line, mainFill(p));
              sh.body.addView(bar, new LinearLayout.LayoutParams(MATCH, dp(a, 10)));
-             TextView pc = txt(a, Palette.bn(0) + "%", 16, p.text, true);
+             TextView pc = txt(a, Palette.bn(0) + "%", 16, p.body, false);
              pc.setGravity(Gravity.END);
              pc.setPadding(0, dp(a, 10), 0, dp(a, 2));
              sh.body.addView(pc, new LinearLayout.LayoutParams(MATCH, WRAP));
@@ -8147,7 +8172,7 @@ jobs:
 
          static synchronized LruCache<String, Bitmap> mem() {
              if (mem == null) {
-                 long max = Math.max(Runtime.getRuntime().maxMemory() / 4, 48L * 1024L * 1024L);
+                 long max = Math.max(Runtime.getRuntime().maxMemory() / 3, 64L * 1024L * 1024L);
                  mem = new LruCache<String, Bitmap>((int) Math.min(Integer.MAX_VALUE, max)) {
                      @Override
                      protected int sizeOf(String key, Bitmap value) {
@@ -8160,8 +8185,35 @@ jobs:
 
          /** পাতার ছবির প্রস্থ: পর্দার প্রস্থ (অ্যাপ সোজা অবস্থায় আটকানো)। বই যোগ ও পড়া দুই জায়গায় একই মাপ। */
          static int width(Context c) {
+             int screen = screenWidth(c);
+             // পর্দার চেয়ে দেড় গুণ বড় ছবি বানানো হয়, নামানোর সময় লেখা ধারালো থাকে — জুম না করেই পরিষ্কার দেখায়
+             return Math.max(screen, Math.min(Math.round(screen * 1.5f), 1600));
+         }
+
+         /** পর্দার প্রস্থ (আগের সংস্করণে পাতার ছবি এই মাপেই ছিল; পুরোনো ছবি পাওয়া গেলে অপেক্ষা ছাড়াই দেখাতে কাজে লাগে)। */
+         static int screenWidth(Context c) {
              DisplayMetrics dm = c.getResources().getDisplayMetrics();
              return Math.min(dm.widthPixels, dm.heightPixels);
+         }
+
+         /** নতুন মাপের ছবি পুরো তৈরি হয়ে গেলে অন্য মাপের পুরোনো ছবি মুছে জায়গা ফেরত দেয়। */
+         private static void removeOtherWidths(File dir, int keep) {
+             File[] files = dir.listFiles();
+             if (files == null) {
+                 return;
+             }
+             for (File f : files) {
+                 String n = f.getName();
+                 String w = null;
+                 if (n.startsWith("done_")) {
+                     w = n.substring(5);
+                 } else if (n.endsWith(".jpg") && n.indexOf('_') > 0) {
+                     w = n.substring(0, n.indexOf('_'));
+                 }
+                 if (w != null && w.matches("\\d+") && !w.equals(Integer.toString(keep))) {
+                     f.delete();
+                 }
+             }
          }
 
          static File file(File dir, int width, int page) {
@@ -8211,7 +8263,7 @@ jobs:
                      parent.mkdirs();
                  }
                  try (BufferedOutputStream o = new BufferedOutputStream(new FileOutputStream(tmp))) {
-                     if (!b.compress(Bitmap.CompressFormat.JPEG, 90, o)) {
+                     if (!b.compress(Bitmap.CompressFormat.JPEG, 94, o)) {
                          throw new IllegalStateException("compress failed");
                      }
                  }
@@ -8300,6 +8352,7 @@ jobs:
                  }
                  if (failed == 0) {
                      markComplete(dir, width);
+                     removeOtherWidths(dir, width);
                  }
                  return failed == 0;
              } catch (Throwable e) {
