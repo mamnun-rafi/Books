@@ -2763,7 +2763,8 @@ jobs:
              t.setTextSize(sp);
              t.setTextColor(color);
              // লেখা মসৃণ: সাব-পিক্সেল ও লিনিয়ার রেন্ডারিং (ওজন ও উজ্জ্বলতা একই থাকে)
-             t.setPaintFlags(t.getPaintFlags() | android.graphics.Paint.SUBPIXEL_TEXT | android.graphics.Paint.LINEAR_TEXT);
+             t.getPaint().setSubpixelText(true);
+             t.getPaint().setLinearText(true);
              if (bold) {
                  t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));   // মোটা বোল্ড নয়, মাঝারি ওজন
              }
