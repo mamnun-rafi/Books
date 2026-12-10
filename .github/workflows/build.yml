@@ -33,12 +33,15 @@ jobs:
          namespace 'com.boighor.app'
          compileSdk 34
 
+         // প্রতিটি বিল্ডে ভার্সন নিজে থেকে বাড়ে (GitHub run number + 100), তাই আপডেট সবসময় পুরোনোর ওপর বসে
+         def runNo = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger() + 100
+
          defaultConfig {
              applicationId 'com.boighor.app'
              minSdk 26
              targetSdk 34
-             versionCode 11
-             versionName '11.0'
+             versionCode runNo
+             versionName "${runNo}.0"
          }
 
          // স্থায়ী সই-চাবি: এতে পরের আপডেটগুলো পুরোনো অ্যাপের ওপরেই ইনস্টল হবে, বই মুছবে না
