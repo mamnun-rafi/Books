@@ -620,6 +620,27 @@ jobs:
          // ক্লাউড (ওপর-নিচ তীর) ও কাগজের প্লেন (পাঠানো)
          static final int CLOUD = 33, SEND = 34, SWAP = 35;
 
+         private static final float STROKE_K = 0.82f;   // রেখা একটু সরু (১.০ = আগের মতো)
+
+         /** আইকনের রং একটু নরম: উজ্জ্বল রং একটু কমে, গাঢ় রং একটু হালকা হয় (লাল ইত্যাদি রঙিন আইকনও সামান্য নরম)। */
+         private static int soft(int c) {
+             int a = (c >>> 24) & 0xFF;
+             int r = (c >> 16) & 0xFF;
+             int g = (c >> 8) & 0xFF;
+             int b = c & 0xFF;
+             float lum = (0.299f * r + 0.587f * g + 0.114f * b) / 255f;
+             if (lum > 0.5f) {
+                 r = Math.round(r * 0.82f);
+                 g = Math.round(g * 0.82f);
+                 b = Math.round(b * 0.82f);
+             } else {
+                 r = Math.round(r + (255 - r) * 0.16f);
+                 g = Math.round(g + (255 - g) * 0.16f);
+                 b = Math.round(b + (255 - b) * 0.16f);
+             }
+             return (a << 24) | (r << 16) | (g << 8) | b;
+         }
+
          private int kind;
          private int color;
          private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -764,10 +785,10 @@ jobs:
              cx = w / 2f;
              cy = h / 2f;
              r = s * 0.22f;
-             p.setColor(color);
+             p.setColor(soft(color));
              p.setStyle(Paint.Style.STROKE);
              p.setPathEffect(null);
-             p.setStrokeWidth(s * 0.075f);
+             p.setStrokeWidth(s * 0.075f * STROKE_K);
 
              switch (kind) {
                  case PLUS:
@@ -808,7 +829,7 @@ jobs:
                      c.restore();
                      p.setColor(0xFFFFC83D);
                      p.setAlpha(230);
-                     p.setStrokeWidth(s * 0.1f);
+                     p.setStrokeWidth(s * 0.1f * STROKE_K);
                      line(c, -1.55f, 1.7f, 0.15f, 1.7f);
                      break;
                  }
@@ -835,7 +856,7 @@ jobs:
                  }
 
                  case SELECT: {   // বক্স সিলেক্ট (ড্যাশ-দেওয়া বক্স ও কোণার বিন্দু)
-                     p.setStrokeWidth(s * 0.06f);
+                     p.setStrokeWidth(s * 0.06f * STROKE_K);
                      p.setPathEffect(new DashPathEffect(new float[]{r * 0.5f, r * 0.4f}, 0f));
                      rf.set(px(-1.15f), py(-1.15f), px(1.15f), py(1.15f));
                      c.drawRoundRect(rf, r * 0.15f, r * 0.15f, p);
@@ -848,7 +869,7 @@ jobs:
                  }
 
                  case HAND: {   // হাত / সরানো (চার দিকের তীর, মাঝে বিন্দু)
-                     p.setStrokeWidth(s * 0.065f);
+                     p.setStrokeWidth(s * 0.065f * STROKE_K);
                      line(c, -1.35f, 0f, -0.3f, 0f);
                      line(c, 0.3f, 0f, 1.35f, 0f);
                      line(c, 0f, -1.35f, 0f, -0.3f);
@@ -991,7 +1012,7 @@ jobs:
                      c.drawPath(path, p);
                      p.setStyle(Paint.Style.STROKE);
                      p.setColor(0xFFE69B00);
-                     p.setStrokeWidth(s * 0.05f);
+                     p.setStrokeWidth(s * 0.05f * STROKE_K);
                      c.drawPath(path, p);
                      break;
                  }
@@ -2661,8 +2682,8 @@ jobs:
                  body = 0xFFB4B8BF;
                  sub = 0xFF7F848C;
                  homeBg = bg;          // গাঢ় থিমে হোম পেজ আগের মতোই
-                 bookTop = card;
-                 bookBottom = card;
+                 bookTop = 0xFF222428;      // বর্ডারের বদলে পেছন থেকে সামান্য হালকা নরম রঙের কার্ড
+                 bookBottom = 0xFF1C1E21;
                  bookLine = line;
              } else {
                  bg = 0xFFF6F6F4;
@@ -2714,8 +2735,7 @@ jobs:
          /** বইয়ের সারির পেছন: ওপর থেকে নিচে দুই রঙের নরম গ্র্যাডিয়েন্ট (গাঢ় থিমে আগের মতোই এক রং)। */
          GradientDrawable bookBox(Context c, int radiusDp) {
              GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{bookTop, bookBottom});
-             g.setCornerRadius(dp(c, radiusDp));
-             g.setStroke(dp(c, 1), bookLine);
+             g.setCornerRadius(dp(c, radiusDp + 4));   // বর্ডার নেই; একটু বড় বাঁকা কোণ
              return g;
          }
 
@@ -2742,6 +2762,8 @@ jobs:
              t.setText(s);
              t.setTextSize(sp);
              t.setTextColor(color);
+             // লেখা মসৃণ: সাব-পিক্সেল ও লিনিয়ার রেন্ডারিং (ওজন ও উজ্জ্বলতা একই থাকে)
+             t.setPaintFlags(t.getPaintFlags() | android.graphics.Paint.SUBPIXEL_TEXT | android.graphics.Paint.LINEAR_TEXT);
              if (bold) {
                  t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));   // মোটা বোল্ড নয়, মাঝারি ওজন
              }
