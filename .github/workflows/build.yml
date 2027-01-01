@@ -84,6 +84,7 @@ jobs:
      <manifest xmlns:android="http://schemas.android.com/apk/res/android">
          <!-- বই বাছাইয়ে বিশেষ অনুমতি লাগে না (সিস্টেমের ফাইল-পিকার)। "ফোনে ডাউনলোড" শুধু পুরোনো Android (৯ বা নিচে) এ অনুমতি চায় -->
          <uses-permission android:name="android.permission.INTERNET" />
+         <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
          <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
          <application
              android:allowBackup="false"
@@ -1199,7 +1200,7 @@ jobs:
      private boolean swOk = false;     // এই স্পর্শ সোয়াইপ হিসেবে গোনা হবে কিনা
 
      /** true হলে ফোল্ডারের সারির ডান পাশে ছোট ফোল্ডার-আইকন দেখায় (এখন বন্ধ: ফোল্ডার ঠিক বইয়ের মতো দেখায়)। */
-     private static final boolean SHOW_FOLDER_ICON = false;
+     private static final boolean SHOW_FOLDER_ICON = true;
 
      // এডিট অবস্থা: static, যাতে থিম বা ভাষা বদলে পর্দা নতুন করে সাজলেও এডিট চালু থাকে
      private static boolean editing = false;
@@ -1347,7 +1348,7 @@ jobs:
      must.setPadding(0, dp(16), 0, dp(20));
      root.addView(must);
      final boolean goSettings = blocked;
-     TextView btn = Ui.button(this, pal, goSettings ? Lang.t("Open Settings to allow", "সেটিংসে গিয়ে অনুমতি দিন") : Lang.t("Allow", "অনুমতি দিন"), 1);
+     TextView btn = Ui.button(this, pal, goSettings ? Lang.t("Open Settings To Allow", "সেটিংসে গিয়ে অনুমতি দিন") : Lang.t("Allow", "অনুমতি দিন"), 1);
      btn.setOnClickListener(v -> {
      if (goSettings) {
      Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
@@ -1744,11 +1745,11 @@ jobs:
      row.setBackground(pal.bookBox(this, 14));
      row.setTag(f.id);
      TextView t = Palette.tv(this, f.name, 16, pal.title, true);
-     t.setPadding(dp(16), dp(16), dp(16), dp(16));
+     t.setPadding(dp(SHOW_FOLDER_ICON ? 50 : 16), dp(16), dp(16), dp(16));
      row.addView(t, new FrameLayout.LayoutParams(MATCH, WRAP));
      if (SHOW_FOLDER_ICON) {
-     FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.END | Gravity.CENTER_VERTICAL);
-     ip.rightMargin = dp(16);
+     FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.START | Gravity.CENTER_VERTICAL);
+     ip.leftMargin = dp(16);
      row.addView(new IconView(this, IconView.FOLDER, pal.muted), ip);
      }
      row.setOnClickListener(v -> openFolder(f));
@@ -1836,12 +1837,12 @@ jobs:
      // =====================================================================
 
      private void showAddMenu() {
-     String addLabel = Lang.t("Add books", "বই যোগ করুন");
+     String addLabel = Lang.t("Add Books", "বই যোগ করুন");
      Ui.choose(this, pal, IconView.PLUS, Lang.t("Add", "যোগ করুন"),
      new String[]{
-     Lang.t("New category", "নতুন বিভাগ"),
+     Lang.t("New Category", "নতুন বিভাগ"),
      addLabel,
-     Lang.t("Download from internet", "ইন্টারনেট থেকে ডাউনলোড")},
+     Lang.t("Download From Internet", "ইন্টারনেট থেকে ডাউনলোড")},
      new int[]{IconView.FOLDER, IconView.BOOK, IconView.DOWNLOAD},
      which -> {
      if (which == 0) {
@@ -1856,7 +1857,7 @@ jobs:
      }
 
      private void newCategory(String why) {
-     Ui.input(this, pal, IconView.FOLDER, Lang.t("New category", "নতুন বিভাগ"), why,
+     Ui.input(this, pal, IconView.FOLDER, Lang.t("New Category", "নতুন বিভাগ"), why,
      Lang.t("e.g. Mathematics", "যেমন: গণিত"),
      InputType.TYPE_CLASS_TEXT, Lang.t("Add", "যোগ করুন"), name -> {
      Store.Cat c = store.addCat(name);
@@ -1866,10 +1867,10 @@ jobs:
 
      /** “নতুন বিভাগ” চেপে ধরলে আসে: বিভাগের ভিতরে নতুন বিভাগ (নেস্টেড) বা নতুন ফোল্ডার বানানোর অপশন। */
      private void showNestedMenu() {
-     Ui.choose(this, pal, IconView.FOLDER, Lang.t("New category", "নতুন বিভাগ"),
+     Ui.choose(this, pal, IconView.FOLDER, Lang.t("New Category", "নতুন বিভাগ"),
      new String[]{
-     Lang.t("Create nested category", "নেস্টেড বিভাগ তৈরি করুন"),
-     Lang.t("Create nested folder", "নেস্টেড ফোল্ডার তৈরি করুন")},
+     Lang.t("Create Nested Category", "নেস্টেড বিভাগ তৈরি করুন"),
+     Lang.t("Create Nested Folder", "নেস্টেড ফোল্ডার তৈরি করুন")},
      new int[]{IconView.FOLDER, IconView.FOLDER},
      which -> {
      if (which == 0) {
@@ -1888,7 +1889,7 @@ jobs:
      "আগে একটি বিভাগ বানান, এর ভিতরেই নেস্টেড বিভাগ হবে।"));
      return;
      }
-     Ui.input(this, pal, IconView.FOLDER, Lang.t("Nested category", "নেস্টেড বিভাগ"),
+     Ui.input(this, pal, IconView.FOLDER, Lang.t("Nested Category", "নেস্টেড বিভাগ"),
      Lang.t("It will be created inside “" + parent.name + "”.",
      "“" + parent.name + "” এর ভিতরে নতুন বিভাগ তৈরি হবে।"),
      Lang.t("e.g. Algebra", "যেমন: বীজগণিত"),
@@ -1912,7 +1913,7 @@ jobs:
      final Store.Folder cur = store.folder(curFolder);
      final String where = cur != null ? cur.name : cat.name;
      final String parentId = cur != null ? cur.id : "";
-     Ui.input(this, pal, IconView.FOLDER, Lang.t("Nested folder", "নেস্টেড ফোল্ডার"),
+     Ui.input(this, pal, IconView.FOLDER, Lang.t("Nested Folder", "নেস্টেড ফোল্ডার"),
      Lang.t("It will be created inside “" + where + "”.",
      "“" + where + "” এর ভিতরে নতুন ফোল্ডার তৈরি হবে।"),
      Lang.t("e.g. Chapter 1", "যেমন: প্রথম অধ্যায়"),
@@ -1933,7 +1934,7 @@ jobs:
 
      private void bookMenu(final Store.Book b) {
      Ui.choose(this, pal, IconView.BOOK, b.title,
-     new String[]{Lang.t("Rename", "নাম বদলান"), Lang.t("Move to another category", "অন্য বিভাগে নিন"), Lang.t("Delete", "মুছুন")},
+     new String[]{Lang.t("Rename", "নাম বদলান"), Lang.t("Move To Another Category", "অন্য বিভাগে নিন"), Lang.t("Delete", "মুছুন")},
      new int[]{IconView.PENCIL, IconView.FOLDER, IconView.TRASH},
      which -> {
      if (which == 0) {
@@ -1944,7 +1945,7 @@ jobs:
      Ui.confirm(this, pal, IconView.BOOK, Lang.t("Delete this book?", "বইটি মুছবেন?"),
      Lang.t("“" + b.title + "” will go to Trash first. You can restore it or delete it forever from Settings.",
      "“" + b.title + "” আগে ট্র্যাশে যাবে। সেটিংস থেকে ট্র্যাশ দেখে ফিরিয়ে আনা বা চিরতরে মুছে ফেলা যাবে।"),
-     Lang.t("Move to Trash", "ট্র্যাশে পাঠান"), Lang.t("Cancel", "থাক"), true, () -> {
+     Lang.t("Move To Trash", "ট্র্যাশে পাঠান"), Lang.t("Cancel", "থাক"), true, () -> {
      Ui.slideOut(findRow(b.id), () -> {
      store.trash(b);
      renderBooks();
@@ -1956,8 +1957,8 @@ jobs:
      }
 
      private void renameBook(final Store.Book b) {
-     Ui.input(this, pal, IconView.PENCIL, Lang.t("Rename book", "বইয়ের নাম বদলান"), null,
-     Lang.t("Book name", "বইয়ের নাম"),
+     Ui.input(this, pal, IconView.PENCIL, Lang.t("Rename Book", "বইয়ের নাম বদলান"), null,
+     Lang.t("Book Name", "বইয়ের নাম"),
      InputType.TYPE_CLASS_TEXT, Lang.t("Save", "সেভ করুন"), b.title, name -> {
      b.title = name;
      store.save();
@@ -1981,8 +1982,8 @@ jobs:
      }
 
      private void renameCat(final Store.Cat c) {
-     Ui.input(this, pal, IconView.PENCIL, Lang.t("Rename category", "বিভাগের নাম বদলান"), null,
-     Lang.t("Category name", "বিভাগের নাম"),
+     Ui.input(this, pal, IconView.PENCIL, Lang.t("Rename Category", "বিভাগের নাম বদলান"), null,
+     Lang.t("Category Name", "বিভাগের নাম"),
      InputType.TYPE_CLASS_TEXT, Lang.t("Save", "সেভ করুন"), c.name, name -> {
      c.name = name;
      store.save();
@@ -2007,8 +2008,8 @@ jobs:
      }
 
      private void renameFolder(final Store.Folder f) {
-     Ui.input(this, pal, IconView.PENCIL, Lang.t("Rename folder", "ফোল্ডারের নাম বদলান"), null,
-     Lang.t("Folder name", "ফোল্ডারের নাম"),
+     Ui.input(this, pal, IconView.PENCIL, Lang.t("Rename Folder", "ফোল্ডারের নাম বদলান"), null,
+     Lang.t("Folder Name", "ফোল্ডারের নাম"),
      InputType.TYPE_CLASS_TEXT, Lang.t("Save", "সেভ করুন"), f.name, name -> {
      f.name = name;
      store.save();
@@ -2495,7 +2496,7 @@ jobs:
      TextView count = Palette.tv(this, Lang.t(Palette.bn(picked.size()) + " selected",
      Palette.bn(picked.size()) + " টি বাছা হয়েছে"), 15, pal.body, false);
      top.addView(count, new LinearLayout.LayoutParams(0, WRAP, 1f));
-     TextView all = Ui.button(this, pal, allPicked() ? Lang.t("Cancel all", "সব বাতিল") : Lang.t("Select all", "সব সিলেক্ট"), 0);
+     TextView all = Ui.button(this, pal, allPicked() ? Lang.t("Cancel All", "সব বাতিল") : Lang.t("Select All", "সব সিলেক্ট"), 0);
      all.setOnClickListener(v -> toggleAll());
      top.addView(all, new LinearLayout.LayoutParams(WRAP, WRAP));
      } else {
@@ -2506,7 +2507,7 @@ jobs:
 
      if (selecting && !picked.isEmpty()) {
      LinearLayout acts = new LinearLayout(this);
-     TextView move = Ui.button(this, pal, Lang.t("Move to another category", "অন্য বিভাগে নিন"), 0);
+     TextView move = Ui.button(this, pal, Lang.t("Move To Another Category", "অন্য বিভাগে নিন"), 0);
      move.setOnClickListener(v -> moveSelected());
      TextView del = Ui.button(this, pal, Lang.t("Delete", "মুছুন"), 2);
      del.setOnClickListener(v -> deleteSelected());
@@ -2573,7 +2574,7 @@ jobs:
      Ui.confirm(this, pal, IconView.BOOK, Lang.t("Delete selected books?", "বাছা বইগুলো মুছবেন?"),
      Lang.t(Palette.bn(n) + (n == 1 ? " book" : " books") + " will go to Trash first. You can restore or delete them forever from Settings.",
      Palette.bn(n) + " টি বই আগে ট্র্যাশে যাবে। সেটিংস থেকে ট্র্যাশ দেখে ফিরিয়ে আনা বা চিরতরে মুছে ফেলা যাবে।"),
-     Lang.t("Move to Trash", "ট্র্যাশে পাঠান"), Lang.t("Cancel", "থাক"), true, () -> {
+     Lang.t("Move To Trash", "ট্র্যাশে পাঠান"), Lang.t("Cancel", "থাক"), true, () -> {
      store.trashAll(list);
      picked.clear();
      renderBooks();
@@ -2759,7 +2760,7 @@ jobs:
      accent = 0xFF3A3A40;      // গাঢ় থিমে সবুজ নয়, ধূসর
      onAccent = 0xFFF2F3F5;
      title = 0xFFD2D5DA;
-     body = 0xFFB4B8BF;
+     body = 0xFFCCCFD4;
      sub = 0xFF7F848C;
      homeBg = bg;          // গাঢ় থিমে হোম পেজ আগের মতোই
      bookTop = 0xFF222428;      // বর্ডারের বদলে পেছন থেকে সামান্য হালকা নরম রঙের কার্ড
@@ -2774,7 +2775,7 @@ jobs:
      accent = 0xFF1F7A5C;
      onAccent = 0xFFFFFFFF;
      title = 0xFF2A2C30;
-     body = 0xFF45484E;
+     body = 0xFF323438;
      sub = 0xFF70747B;
      homeBg = 0xFFF0F0EC;       // হালকা থিমে হোম পেজের পেছন: সামান্য off-white (বইয়ের ধূসরের সঙ্গে মেলে)
      bookTop = 0xFFF6F6F4;      // আগের পেছনের রং এখন বইয়ের ওপরের অংশে
@@ -4991,7 +4992,7 @@ jobs:
      toolBtn = new FrameLayout(this);
      toolBtn.setBackground(pal.box(this, pal.card, pal.line, 12));
      toolBtn.addView(toolIcon, new FrameLayout.LayoutParams(MATCH, MATCH));
-     toolBtn.setContentDescription(Lang.t("Drawing tools", "দাগ ও লেখার টুল"));
+     toolBtn.setContentDescription(Lang.t("Drawing Tools", "দাগ ও লেখার টুল"));
      toolBtn.setOnClickListener(v -> togglePanel());
      bar.addView(toolBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
      col.addView(bar, new LinearLayout.LayoutParams(MATCH, WRAP));
@@ -5043,7 +5044,7 @@ jobs:
      @Override
      public void onTextRequest(final int page, final float nx, final float ny) {
      hidePanel();
-     Ui.input(this, pal, IconView.TEXT, Lang.t("Add text", "লেখা যোগ করুন"), null,
+     Ui.input(this, pal, IconView.TEXT, Lang.t("Add Text", "লেখা যোগ করুন"), null,
      Lang.t("Type here…", "এখানে লিখুন…"),
      InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES,
      Lang.t("Add", "বসান"), s -> pdf.addText(page, nx, ny, s));
@@ -5314,7 +5315,7 @@ jobs:
      Lang.t("Clear this page?", "এই পৃষ্ঠার সব দাগ মুছবেন?"),
      Lang.t("All drawings on page " + Palette.bn(pdf.currentPage() + 1) + " will be removed. You can bring them back with Undo.",
      Palette.bn(pdf.currentPage() + 1) + " নম্বর পৃষ্ঠার সব দাগ মুছে যাবে। “ফেরান” দিয়ে ফেরানো যাবে।"),
-     Lang.t("Clear page", "পৃষ্ঠা মুছুন"), Lang.t("Cancel", "থাক"), true,
+     Lang.t("Clear Page", "পৃষ্ঠা মুছুন"), Lang.t("Cancel", "থাক"), true,
      () -> pdf.clearCurrentPage());
      return true;
      });
@@ -5616,6 +5617,7 @@ jobs:
      body.setOrientation(LinearLayout.VERTICAL);
      body.setPadding(dp(16), dp(8), dp(16), dp(24));
      sv.addView(body, new FrameLayout.LayoutParams(MATCH, WRAP));
+     sv.setFillViewport(true);
      android.widget.FrameLayout area = new android.widget.FrameLayout(this);
      area.addView(sv, new android.widget.FrameLayout.LayoutParams(MATCH, MATCH));
      trashBar = new LinearLayout(this);
@@ -5678,13 +5680,22 @@ jobs:
      n == 0 ? Lang.t("Empty", "খালি")
      : Lang.t(Palette.bn(n) + (n == 1 ? " book" : " books"), Palette.bn(n) + " টি বই"),
      v -> showTrash()));
+     LinearLayout upRow = (LinearLayout) menuRow(Lang.t("Update", "আপডেট"), "", v -> Updater.check(this, pal));
+     body.addView(upRow);
+     Updater.status(this, (TextView) upRow.getChildAt(1));
+     // নিচের বাম কোনায় শুধু লেখা (কোনো বক্স নেই)
+     body.addView(new View(this), new LinearLayout.LayoutParams(MATCH, 0, 1f));
+     TextView info = Palette.tv(this, "Privacy & Manual", 13, pal.sub, false);
+     info.setPadding(dp(4), dp(12), dp(12), 0);
+     info.setOnClickListener(v -> InfoPage.show(this, pal));
+     body.addView(info, new LinearLayout.LayoutParams(WRAP, WRAP));
      }
 
      // ------------------------------------------------------------ ক্রমানুসারে সাজানো (এডিটে চেপে ধরলে)
 
      /** প্রথম ধাপ: কোন ক্রমে সাজাবেন — অক্ষর (প্রথম শব্দ) নাকি সংখ্যা (নামের প্রথম দুটি সংখ্যা)। */
      private void showSortModes() {
-     Ui.choose(this, pal, IconView.PENCIL, Lang.t("Arrange in order", "ক্রমানুসারে সাজান"),
+     Ui.choose(this, pal, IconView.PENCIL, Lang.t("Arrange In Order", "ক্রমানুসারে সাজান"),
      new String[]{
      "By Letter",
      "By Number"},
@@ -5700,9 +5711,9 @@ jobs:
      private void showImportExportMenu() {
      Ui.choose(this, pal, IconView.SWAP, Lang.t("Import / Export", "ইমপোর্ট / এক্সপোর্ট"),
      new String[]{
-     Lang.t("Export to Phone", "ফোনে এক্সপোর্ট"),
-     Lang.t("Export to Others", "অন্যদের কাছে এক্সপোর্ট"),
-     Lang.t("Import/Export to Drive", "ড্রাইভে ইমপোর্ট/এক্সপোর্ট")},
+     Lang.t("Export To Phone", "ফোনে এক্সপোর্ট"),
+     Lang.t("Export To Others", "অন্যদের কাছে এক্সপোর্ট"),
+     Lang.t("Import/Export To Drive", "ড্রাইভে ইমপোর্ট/এক্সপোর্ট")},
      new int[]{IconView.DOWNLOAD, IconView.SEND, IconView.CLOUD},
      which -> {
      if (which == 0) {   // আগের Download চাপার হুবহু একই কাজ
@@ -5734,8 +5745,8 @@ jobs:
      private void showDriveMenu() {
      Ui.choose(this, pal, IconView.CLOUD, Lang.t("Google Drive", "গুগল ড্রাইভ"),
      new String[]{
-     Lang.t("Import from Drive", "ড্রাইভ থেকে ইমপোর্ট"),
-     Lang.t("Export to Drive", "ড্রাইভে এক্সপোর্ট")},
+     Lang.t("Import From Drive", "ড্রাইভ থেকে ইমপোর্ট"),
+     Lang.t("Export To Drive", "ড্রাইভে এক্সপোর্ট")},
      new int[]{IconView.CLOUD_DOWN, IconView.CLOUD_UP},
      which -> {
      if (which == 0) {
@@ -5798,9 +5809,9 @@ jobs:
      } else if (!dlCat.isEmpty() && store.cat(dlCat) != null) {
      title.setText(store.fullName(store.cat(dlCat)));
      } else {
-     title.setText(dlDrive ? Lang.t("Export to Drive", "ড্রাইভে এক্সপোর্ট")
-     : dlShare ? Lang.t("Export to Others", "অন্যদের কাছে এক্সপোর্ট")
-     : Lang.t("Export to Phone", "ফোনে এক্সপোর্ট"));
+     title.setText(dlDrive ? Lang.t("Export To Drive", "ড্রাইভে এক্সপোর্ট")
+     : dlShare ? Lang.t("Export To Others", "অন্যদের কাছে এক্সপোর্ট")
+     : Lang.t("Export To Phone", "ফোনে এক্সপোর্ট"));
      }
      body.removeAllViews();
 
@@ -6283,7 +6294,7 @@ jobs:
      sortDone();
      });
      if (!kids.isEmpty()) {
-     names.add(Lang.t("Nested categories order", "নেস্টেড বিভাগগুলোর ক্রম"));
+     names.add(Lang.t("Nested Categories Order", "নেস্টেড বিভাগগুলোর ক্রম"));
      icons.add(IconView.PENCIL);
      acts.add(() -> {
      store.sortCats(c.id, mode);
@@ -6349,7 +6360,7 @@ jobs:
      row.setGravity(Gravity.CENTER_VERTICAL);
      row.setPadding(dp(16), dp(18), dp(16), dp(18));
      row.setBackground(pal.box(this, pal.card, pal.line, 14));
-     row.addView(Palette.tv(this, Lang.t("Dark theme", "গাঢ় থিম"), 16, pal.title, true), new LinearLayout.LayoutParams(0, WRAP, 1f));
+     row.addView(Palette.tv(this, Lang.t("Dark Theme", "গাঢ় থিম"), 16, pal.title, true), new LinearLayout.LayoutParams(0, WRAP, 1f));
 
      FrameLayout track = new FrameLayout(this);
      track.setBackground(pal.box(this, pal.dark ? pal.text : pal.line, 0, 15));
@@ -8890,9 +8901,9 @@ jobs:
      for (int k = 0; k < saved.size(); k++) {
      items[k] = saved.get(k);
      }
-     items[saved.size()] = Lang.t("Other account", "অন্যান্য");
+     items[saved.size()] = Lang.t("Other Account", "অন্যান্য");
      icons[saved.size()] = IconView.PLUS;
-     Ui.choose(act, pal, IconView.GDRIVE, Lang.t("Google account", "গুগল অ্যাকাউন্ট"), items, icons,
+     Ui.choose(act, pal, IconView.GDRIVE, Lang.t("Google Account", "গুগল অ্যাকাউন্ট"), items, icons,
      which -> {
      if (which < saved.size()) {
      login(saved.get(which));
@@ -10631,6 +10642,269 @@ jobs:
      mvv9G8BsOvzljzfaKbqorZ7d+LJfPvDU928VAnvsz//y3voAGeFVD9zzEOvBnTbvMn388Y9//fLL
      v6tO+y1/mRf31wCQEd76/fd97esfp+eyV3/08nef5cpu6cS5vxg8fP4PI6UbcaSaJtkAAAAASUVO
      RK5CYII=
+     BOIGHOR_EOF
+     cat > app/src/main/java/com/boighor/app/Updater.java <<'BOIGHOR_EOF'
+     package com.boighor.app;
+
+     import android.app.Activity;
+     import android.content.Intent;
+     import android.net.Uri;
+     import android.os.Build;
+     import android.provider.Settings;
+     import android.widget.TextView;
+     import org.json.JSONArray;
+     import org.json.JSONObject;
+     import java.io.File;
+     import java.io.FileOutputStream;
+     import java.io.InputStream;
+     import java.net.HttpURLConnection;
+     import java.net.URL;
+     import java.util.Scanner;
+
+     /** GitHub Release থেকে অ্যাপ আপডেট করে। */
+     final class Updater {
+     private static final String API = "https://api.github.com/repos/mamnun-rafi/Books/releases?per_page=100";
+     private static boolean busy = false;
+
+     private static HttpURLConnection open(String url) throws Exception {
+     HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+     c.setConnectTimeout(15000);
+     c.setReadTimeout(30000);
+     c.setRequestProperty("User-Agent", "BookShelf");
+     if (c.getResponseCode() != 200) {
+     throw new java.io.IOException("HTTP " + c.getResponseCode());
+     }
+     return c;
+     }
+
+     /** নতুন ভার্সন থাকলে তার লিংক, না থাকলে null। */
+     private static String latest(Activity a) throws Exception {
+     String json;
+     try (Scanner in = new Scanner(open(API).getInputStream(), "UTF-8")) {
+     json = in.useDelimiter("\\A").next();
+     }
+     JSONArray all = new JSONArray(json);
+     int best = 0;
+     String link = null;
+     for (int i = 0; i < all.length(); i++) {
+     JSONObject r = all.getJSONObject(i);
+     String tag = r.optString("tag_name");
+     if (!tag.matches("apk-[0-9]+") || r.optBoolean("draft")) {
+     continue;
+     }
+     int code = Integer.parseInt(tag.substring(4)) + 100;
+     JSONArray files = r.getJSONArray("assets");
+     for (int j = 0; j < files.length(); j++) {
+     JSONObject f = files.getJSONObject(j);
+     if (code > best && f.optString("name").equals("app-debug.apk")) {
+     best = code;
+     link = f.getString("browser_download_url");
+     }
+     }
+     }
+     int now = a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionCode;
+     return best > now ? link : null;
+     }
+
+     /** সেটিংসের Update সারির ডানে ছোট করে অবস্থা লেখে; কোনো মেসেজ দেখায় না। */
+     static void status(final Activity a, final TextView v) {
+     new Thread(() -> {
+     try {
+     final boolean newer = latest(a) != null;
+     a.runOnUiThread(() -> {
+     v.setTextSize(14);
+     v.setText((newer ? Lang.t("Update Available", "আপডেট আছে") : Lang.t("Up To Date", "আপ টু ডেট")) + "  ›");
+     });
+     } catch (Exception e) {
+     // ইন্টারনেট না থাকলে শুধু › থাকে
+     }
+     }).start();
+     }
+
+
+     static void check(final Activity a, final Palette p) {
+     if (busy) {
+     return;
+     }
+     busy = true;
+     Ui.toast(a, p, Lang.t("Checking for updates…", "আপডেট খোঁজা হচ্ছে…"), Ui.INFO);
+     new Thread(() -> {
+     try {
+     final String url = latest(a);
+     final boolean newer = url != null;
+     a.runOnUiThread(() -> {
+     busy = false;
+     if (a.isFinishing()) {
+     return;
+     }
+     if (!newer) {
+     Ui.toast(a, p, Lang.t("Up To Date", "আপ টু ডেট"), Ui.OK);
+     return;
+     }
+     Ui.confirm(a, p, IconView.DOWNLOAD, Lang.t("Update Available", "নতুন আপডেট আছে"),
+     Lang.t("Do you want to update now?", "এখন আপডেট দেবেন?"),
+     Lang.t("Update", "আপডেট"), Lang.t("Cancel", "থাক"), false, () -> download(a, p, url));
+     });
+     } catch (Exception e) {
+     a.runOnUiThread(() -> {
+     busy = false;
+     Ui.toast(a, p, Lang.t("Could not check for updates. Check your internet.", "আপডেট খোঁজা যায়নি। ইন্টারনেট দেখুন।"), Ui.WARN);
+     });
+     }
+     }).start();
+     }
+
+     private static void download(final Activity a, final Palette p, final String url) {
+     busy = true;
+     final Ui.Prog pd = Ui.progress(a, p, Lang.t("Downloading Update", "আপডেট নামছে"));
+     new Thread(() -> {
+     File dir = new File(a.getFilesDir(), "boighor/update");
+     dir.mkdirs();
+     final File apk = new File(dir, "update.apk");
+     boolean ok = false;
+     try {
+     HttpURLConnection c = open(url);
+     long total = c.getContentLength(), got = 0;
+     int last = -1;
+     try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(apk)) {
+     byte[] buf = new byte[65536];
+     int n;
+     while (!pd.cancel.get() && (n = in.read(buf)) > 0) {
+     out.write(buf, 0, n);
+     got += n;
+     final int pc = total > 0 ? (int) (got * 100 / total) : 0;
+     if (pc != last) {
+     last = pc;
+     a.runOnUiThread(() -> pd.set(Lang.t("Downloading…", "ডাউনলোড হচ্ছে…"), pc));
+     }
+     }
+     }
+     ok = !pd.cancel.get() && (total <= 0 || got == total);
+     } catch (Exception e) {
+     ok = false;
+     }
+     final boolean done = ok;
+     a.runOnUiThread(() -> {
+     busy = false;
+     pd.dismiss();
+     if (a.isFinishing()) {
+     return;
+     }
+     if (done) {
+     askInstall(a, p, apk);
+     } else {
+     apk.delete();
+     if (!pd.cancel.get()) {
+     Ui.toast(a, p, Lang.t("Download failed.", "ডাউনলোড হয়নি।"), Ui.WARN);
+     }
+     }
+     });
+     }).start();
+     }
+
+     private static void askInstall(final Activity a, final Palette p, final File apk) {
+     Ui.confirm(a, p, IconView.CHECK, Lang.t("Update Downloaded", "আপডেট নেমেছে"),
+     Lang.t("Tap Install to finish.", "শেষ করতে ইনস্টল চাপুন।"),
+     Lang.t("Install", "ইনস্টল"), Lang.t("Cancel", "থাক"), false, () -> {
+     if (Build.VERSION.SDK_INT >= 26 && !a.getPackageManager().canRequestPackageInstalls()) {
+     askInstall(a, p, apk);   // অনুমতি দিয়ে ফিরে এলে আবার Install চাপা যাবে
+     a.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + a.getPackageName())));
+     return;
+     }
+     Intent it = new Intent(Intent.ACTION_VIEW);
+     it.setDataAndType(ShareProvider.uriFor(apk, "update.apk"), "application/vnd.android.package-archive");
+     it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+     a.startActivity(it);
+     });
+     }
+     }
+     BOIGHOR_EOF
+     cat > app/src/main/java/com/boighor/app/InfoPage.java <<'BOIGHOR_EOF'
+     package com.boighor.app;
+
+     import android.app.Activity;
+     import android.app.Dialog;
+     import android.view.View;
+     import android.widget.LinearLayout;
+     import android.widget.ScrollView;
+     import android.widget.TextView;
+
+     /** Privacy ও ব্যবহার নির্দেশিকার পাতা। ওপরের ডানে ভাষা বদলানো যায় (শুধু এই পাতার)। */
+     final class InfoPage {
+     // প্রতিটি অংশ: {English শিরোনাম, বাংলা শিরোনাম, English লেখা, বাংলা লেখা}
+     private static final String[][] PARTS = {
+     {"Privacy", "প্রাইভেসি",
+     "• Your books and drawings stay inside the app on your phone.\n• No ads, no tracking, no server of our own.\n• Uninstalling the app deletes them. Export important books first.",
+     "• আপনার বই ও দাগ ফোনে অ্যাপের ভেতরেই থাকে।\n• বিজ্ঞাপন, ট্র্যাকিং বা আমাদের নিজস্ব সার্ভার নেই।\n• অ্যাপ আনইনস্টল করলে এগুলো মুছে যায়। জরুরি বই আগে এক্সপোর্ট করুন।"},
+     {"Internet & Permissions", "ইন্টারনেট ও অনুমতি",
+     "• GitHub: checks for updates when Settings opens, and downloads them.\n• Google Drive: only when you use it. Google grants access to your whole Drive; the app uses it for book import and export.\n• Storage: to save exported books. Install: to install updates.",
+     "• GitHub: Settings খুললে আপডেট খোঁজে এবং আপডেট নামায়।\n• Google Drive: শুধু আপনি ব্যবহার করলে। গুগল পুরো Drive-এর অনুমতি দেয়; অ্যাপ তা বই আনা-নেওয়ায় ব্যবহার করে।\n• Storage: বই এক্সপোর্ট করতে। Install: আপডেট ইনস্টল করতে।"},
+     {"Hidden Actions", "লুকানো কাজ",
+     "• Double-tap “Book Shelf”: Settings\n• Hold “New Category” in ＋: nested category or folder\n• Hold a category, folder or book: its menu\n• Swipe the book list: next or previous category\n• Hold “Edit” in Settings: arrange by letter or number\n• Hold “Select All” in Export: books only\n• Hold a Google account: remove it",
+     "• “Book Shelf” লেখায় দুইবার চাপ: Settings\n• ＋ মেনুর “নতুন বিভাগ” চেপে ধরা: নেস্টেড বিভাগ বা ফোল্ডার\n• বিভাগ, ফোল্ডার বা বই চেপে ধরা: মেনু\n• বইয়ের তালিকা বাঁয়ে-ডানে টানা: পরের বা আগের বিভাগ\n• Settings-এ “এডিট” চেপে ধরা: অক্ষর বা সংখ্যা অনুযায়ী সাজানো\n• Export-এ “সব বাছুন” চেপে ধরা: শুধু বই\n• গুগল অ্যাকাউন্ট চেপে ধরা: তালিকা থেকে সরানো"},
+     {"Books", "বই",
+     "• ＋: create a category, then add books.\n• Edit: drag to arrange, select, move or delete.\n• Import / Export: phone, other apps or Drive.\n• Trash: restore or delete forever.\n• Update: install the latest version.",
+     "• ＋: বিভাগ বানিয়ে বই যোগ করুন।\n• এডিট: টেনে সাজান, বাছুন, সরান বা মুছুন।\n• ইমপোর্ট / এক্সপোর্ট: ফোন, অন্য অ্যাপ বা Drive।\n• ট্র্যাশ: ফিরিয়ে আনুন বা চিরতরে মুছুন।\n• আপডেট: নতুন ভার্সন ইনস্টল।"},
+     {"Reading & Drawing", "পড়া ও দাগ দেওয়া",
+     "• Tap the page number to jump to a page.\n• Two fingers zoom and move; double-tap zooms with the Hand tool.\n• Pencil icon: pen, highlight, select, text, star, shapes, colour and size.\n• Eraser, Undo and Redo fix mistakes.\n• Delete removes selected drawings; hold it to clear the page.",
+     "• পৃষ্ঠা নম্বরে চাপ দিয়ে যেকোনো পৃষ্ঠায় যান।\n• দুই আঙুলে জুম ও সরানো; Hand টুলে দুইবার চাপলে জুম।\n• পেনসিল আইকন: কলম, হাইলাইট, সিলেক্ট, লেখা, তারা, আকৃতি, রং ও মাপ।\n• ইরেজার, Undo ও Redo দিয়ে ভুল ঠিক করুন।\n• Delete বাছা দাগ মোছে; চেপে ধরলে পুরো পৃষ্ঠা।"}
+     };
+
+     static void show(final Activity a, final Palette p) {
+     final Dialog d = new Dialog(a, android.R.style.Theme_Material_Light_NoActionBar);
+     LinearLayout page = new LinearLayout(a);
+     page.setOrientation(LinearLayout.VERTICAL);
+     page.setBackgroundColor(p.bg);
+     page.setFitsSystemWindows(true);
+     d.setContentView(page);
+     d.getWindow().setStatusBarColor(p.bg);
+     d.getWindow().setNavigationBarColor(p.bg);
+     if (!p.dark) {
+     d.getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+     }
+     draw(a, p, d, page, Lang.bn);
+     d.show();
+     }
+
+     private static void draw(final Activity a, final Palette p, final Dialog d, final LinearLayout page, final boolean bn) {
+     page.removeAllViews();
+     LinearLayout bar = new LinearLayout(a);
+     bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+     bar.setPadding(dp(a, 12), dp(a, 12), dp(a, 12), dp(a, 8));
+     bar.addView(p.iconButton(a, IconView.BACK, bn ? "ফিরে যান" : "Back", v -> d.dismiss()), new LinearLayout.LayoutParams(dp(a, 40), dp(a, 40)));
+     TextView head = Palette.tv(a, "Privacy & Manual", 20, p.title, true);
+     head.setPadding(dp(a, 12), 0, dp(a, 8), 0);
+     bar.addView(head, new LinearLayout.LayoutParams(0, -2, 1f));
+     TextView lang = Ui.button(a, p, bn ? "English" : "বাংলা", 0);
+     lang.setOnClickListener(v -> draw(a, p, d, page, !bn));
+     bar.addView(lang);
+     page.addView(bar);
+     LinearLayout list = new LinearLayout(a);
+     list.setOrientation(LinearLayout.VERTICAL);
+     list.setPadding(dp(a, 16), dp(a, 8), dp(a, 16), dp(a, 24));
+     for (String[] part : PARTS) {
+     LinearLayout card = new LinearLayout(a);
+     card.setOrientation(LinearLayout.VERTICAL);
+     card.setPadding(dp(a, 16), dp(a, 14), dp(a, 16), dp(a, 16));
+     card.setBackground(p.box(a, p.card, p.line, 14));
+     card.addView(Palette.tv(a, part[bn ? 1 : 0], 17, p.title, true));
+     TextView t = Palette.tv(a, part[bn ? 3 : 2], 15, p.body, false);
+     t.setPadding(0, dp(a, 8), 0, 0);
+     t.setLineSpacing(0f, 1.25f);
+     card.addView(t);
+     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+     lp.bottomMargin = dp(a, 12);
+     list.addView(card, lp);
+     }
+     ScrollView sv = new ScrollView(a);
+     sv.addView(list);
+     page.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
+     }
+
+     private static int dp(Activity a, int v) {
+     return Palette.dp(a, v);
+     }
+     }
      BOIGHOR_EOF
      cat > app/src/main/java/com/boighor/app/ShareProvider.java <<'BOIGHOR_EOF'
      package com.boighor.app;
