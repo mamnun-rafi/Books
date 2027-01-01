@@ -384,7 +384,35 @@ jobs:
             }
 
             /** all files in appDataFolder -> Map name -> {id,name,size,md5,modifiedTime} (newest wins if a name is duplicated) */
-            async list(signal) {
+            // ---------- the visible "Books" folder (phone Drive.java)
+              async children(parent) {
+                const out = []; let pageToken = '';
+                do {
+                  const q = new URLSearchParams({ q: "'" + String(parent).replace(/['\\]/g, '') + "' in parents and trashed=false", pageSize: '1000', fields: 'nextPageToken,files(id,name,mimeType,appProperties)' });
+                  if (pageToken) q.set('pageToken', pageToken);
+                  const j = await (await this._req(this.ep.api + '/drive/v3/files?' + q, { method: 'GET' })).json();
+                  for (const f of j.files || []) {
+                    const dir = f.mimeType === 'application/vnd.google-apps.folder', p = f.appProperties || {};
+                    if (dir || f.mimeType === 'application/pdf') out.push({ id: f.id, name: f.name, dir, folder: p.kind === 'folder', ord: p.ord === undefined ? 1e9 : Number(p.ord) });
+                  }
+                  pageToken = j.nextPageToken || '';
+                } while (pageToken);
+                return out.sort((a, b) => b.dir - a.dir || a.ord - b.ord || a.name.localeCompare(b.name, undefined, { numeric: true }));
+              }
+              async makeDir(name, parent, isFolder, ord) {
+                const appProperties = {};
+                if (isFolder) appProperties.kind = 'folder';
+                if (ord >= 0) appProperties.ord = String(ord);
+                const res = await this._req(this.ep.api + '/drive/v3/files?fields=id', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ name, parents: [parent], mimeType: 'application/vnd.google-apps.folder', appProperties }) });
+                return (await res.json()).id;
+              }
+              async booksRoot() {
+                const top = (await this.children('root')).find((x) => x.dir && x.name === 'Books');
+                return top ? top.id : null;
+              }
+
+              async list(signal) {
               const out = new Map();
               let pageToken = '';
               do {
@@ -468,7 +496,7 @@ jobs:
              * Resumable upload of a local file (path) or Buffer. `existingId` = replace content, otherwise create in appDataFolder.
              * Returns {id, size, md5}. onBytes(n) = bytes the server has newly confirmed.
              */
-            async upload(name, existingId, source, mime, onBytes, signal) {
+            async upload(name, existingId, source, mime, onBytes, signal, parent) {
               const isBuf = Buffer.isBuffer(source);
               const total = isBuf ? source.length : fs.statSync(source).size;
               const initUrl = existingId
@@ -477,7 +505,7 @@ jobs:
               const init = await this._req(initUrl, {
                 method: existingId ? 'PATCH' : 'POST',
                 headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': mime, 'X-Upload-Content-Length': String(total) },
-                body: JSON.stringify(existingId ? {} : { name, parents: ['appDataFolder'] }),
+                body: JSON.stringify(existingId ? {} : { name, parents: [parent || 'appDataFolder'] }),
               }, signal);
               const session = init.headers.get('location');
               if (!session) throw new ApiError('http', 0, 'No upload session');
@@ -555,7 +583,7 @@ jobs:
           const fs = require('fs');
           const path = require('path');
 
-          const SCOPE = 'https://www.googleapis.com/auth/drive.appdata openid email';
+          const SCOPE = 'https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/drive.appdata openid email';
           const GOOGLE = {
             authUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
             tokenUrl: 'https://oauth2.googleapis.com/token',
@@ -796,12 +824,71 @@ jobs:
             const need = () => { if (!store) throw new Error('No library folder'); return store; };
             ipcMain.handle('lib:get', () => {
               const s = need();
-              return { cats: s.cats(), books: s.books() };
+              return { cats: s.cats(), books: s.books(), folders: s.folders() };
             });
             ipcMain.handle('lib:addCat', (_e, name, parent) => { const r = need().addCat(name, parent); drive.touch(); return r; });
             ipcMain.handle('lib:removeCat', (_e, id) => { need().removeCat(id); drive.touch(); });
             ipcMain.handle('lib:rename', (_e, id, title) => { need().rename(id, title); drive.touch(); });
-            ipcMain.handle('lib:moveBook', (_e, id, cat) => { need().moveBook(id, cat); drive.touch(); });
+            ipcMain.handle('drive:browse', async (_e, id) => {
+              const at = id || await drive.api.booksRoot();
+              return at ? { items: await drive.api.children(at) } : null;
+            });
+            let job = null, lastTmp = '';
+            ipcMain.handle('drive:cancel', () => { if (job) job.abort(); });
+            ipcMain.handle('drive:fetch', async (e, files) => {
+              const ctl = job = new AbortController();
+              if (lastTmp) fs.rmSync(lastTmp, { recursive: true, force: true });
+              const dir = lastTmp = fs.mkdtempSync(path.join(app.getPath('temp'), 'bshelf-')), paths = [];
+              for (const f of files) {
+                const name = String(f.name).replace(/[\\/:*?"<>|]/g, '_').replace(/\.pdf$/i, '') + '.pdf';
+                let out = path.join(dir, name);
+                for (let n = 1; fs.existsSync(out); n++) out = path.join(dir, n + ' ' + name);
+                e.sender.send('drive:progress', { i: paths.length, total: files.length, name: f.name });
+                try { await drive.api.download(f.id, out, undefined, undefined, ctl.signal); } catch (err) { if (ctl.signal.aborted) return null; throw err; }
+                if (ctl.signal.aborted) return null;
+                paths.push(out);
+              }
+              return paths;
+            });
+            ipcMain.handle('drive:export', async (e, ids) => {
+              const ctl = job = new AbortController(), made = [];
+              const mkdir = async (...a) => { const id = await drive.api.makeDir(...a); made.push(id); return id; };
+              const s = need(), top = await drive.api.booksRoot() || await mkdir('Books', 'root', false, -1);
+              let ok = 0, skip = 0, failed = 0, error = '';
+              for (const [n, id] of ids.entries()) {
+                if (ctl.signal.aborted) break;
+                try {
+                  const b = s.book(id), chain = [];
+                  e.sender.send('drive:progress', { i: n, total: ids.length, name: b.title });
+                  for (let f = s.folders().find((x) => x.id === b.fo && x.cat === b.cat), i = 0; f && i < 50; f = s.folders().find((x) => x.id === f.parent), i++) chain.unshift({ name: f.name, folder: true, ord: f.o });
+                  let parent = top;
+                  for (const step of s.path(b.cat).map((c) => ({ name: c.name, folder: false, ord: s.siblings(c.id).findIndex((x) => x.id === c.id) })).concat(chain)) {
+                    const hit = (await drive.api.children(parent)).find((k) => k.dir && k.folder === step.folder && k.name === step.name);
+                    parent = hit ? hit.id : await mkdir(step.name, parent, step.folder, step.ord);
+                  }
+                  const name = String(b.title).replace(/\.pdf$/i, '') + '.pdf';
+                  if ((await drive.api.children(parent)).some((k) => !k.dir && k.name === name)) { skip++; continue; }
+                  made.push((await drive.api.upload(name, null, s.pdfPath(id), 'application/pdf', null, ctl.signal, parent)).id); ok++;
+                } catch (err) { if (!ctl.signal.aborted) { failed++; error = err.message; } }
+              }
+              if (ctl.signal.aborted) {
+                let left = 0;
+                for (const x of made.reverse()) { try { await drive.api.remove(x); } catch (_) { left++; } }
+                return { cancelled: true, left };
+              }
+              return { ok, skip, failed, error };
+            });
+            ipcMain.handle('lib:export', (_e, ids, reveal) => {
+              const r = need().exportBooks(ids, app.getPath('downloads'));
+              if (reveal && r.last) shell.showItemInFolder(r.last);
+              return r;
+            });
+            ipcMain.handle('lib:setOrder', (_e, ids) => { need().setOrder(ids); drive.touch(); });
+            ipcMain.handle('lib:renameCat', (_e, id, n) => { need().renameCat(id, n); drive.touch(); });
+            ipcMain.handle('lib:addFolder', (_e, n, c, p) => { const r = need().addFolder(n, c, p); drive.touch(); return r; });
+            ipcMain.handle('lib:renameFolder', (_e, id, n) => { need().renameFolder(id, n); drive.touch(); });
+            ipcMain.handle('lib:removeFolder', (_e, id) => { need().removeFolder(id); drive.touch(); });
+            ipcMain.handle('lib:moveBook', (_e, id, cat, fo, o) => { need().moveBook(id, cat, fo, o); drive.touch(); });
             ipcMain.handle('lib:setLast', (_e, id, page) => { need().setLast(id, page); drive.touch(); });
             ipcMain.handle('lib:trash', (_e, id) => { need().trash(id); drive.touch(); });
             ipcMain.handle('lib:restore', (_e, id) => { need().restore(id); drive.touch(); });
@@ -897,7 +984,8 @@ jobs:
             folder: { defaultPath: inv('folder:default'), choose: inv('folder:choose'), use: inv('folder:use') },
             lib: {
               get: inv('lib:get'), addCat: inv('lib:addCat'), removeCat: inv('lib:removeCat'),
-              rename: inv('lib:rename'), moveBook: inv('lib:moveBook'), setLast: inv('lib:setLast'), trash: inv('lib:trash'),
+              rename: inv('lib:rename'), moveBook: inv('lib:moveBook'), exportBooks: inv('lib:export'), driveBrowse: inv('drive:browse'), driveFetch: inv('drive:fetch'), driveExport: inv('drive:export'), driveCancel: inv('drive:cancel'),
+            onDriveProgress: (fn) => { const h = (_e, p) => fn(p); ipcRenderer.on('drive:progress', h); return () => ipcRenderer.removeListener('drive:progress', h); }, setOrder: inv('lib:setOrder'), renameCat: inv('lib:renameCat'), addFolder: inv('lib:addFolder'), renameFolder: inv('lib:renameFolder'), removeFolder: inv('lib:removeFolder'), setLast: inv('lib:setLast'), trash: inv('lib:trash'),
               restore: inv('lib:restore'), deleteForever: inv('lib:deleteForever'), emptyTrash: inv('lib:emptyTrash'),
               otherName: inv('lib:otherName'), pickPdfs: inv('lib:pickPdfs'), addBooks: inv('lib:addBooks'),
               onProgress: (cb) => { const h = (_e, p) => cb(p); ipcRenderer.on('lib:progress', h); return () => ipcRenderer.removeListener('lib:progress', h); },
@@ -1021,7 +1109,7 @@ jobs:
             constructor(root, langGetter) {
               this.root = root;
               this.bn = langGetter || (() => false);
-              this.data = { version: 1, cats: [], books: [] };
+              this.data = { version: 1, cats: [], books: [], folders: [] };
               fs.mkdirSync(this.booksDir(), { recursive: true });
               fs.mkdirSync(this.annDir(), { recursive: true });
               this.load();
@@ -1052,8 +1140,10 @@ jobs:
             static normalize(raw) {
               return {
                 version: 1,
-                cats: raw.cats.map((c) => ({ id: c.id, name: c.name, parent: c.parent || '', updatedAt: c.updatedAt || 0, deleted: !!c.deleted })),
+                folders: (raw.folders || []).map((x) => ({ id: x.id, name: x.name, cat: x.cat, parent: x.parent || '', o: Number.isInteger(x.o) ? x.o : -1, updatedAt: x.updatedAt || 0, deleted: !!x.deleted })),
+              cats: raw.cats.map((c) => ({ id: c.id, name: c.name, parent: c.parent || '', o: Number.isInteger(c.o) ? c.o : -1, updatedAt: c.updatedAt || 0, deleted: !!c.deleted })),
                 books: raw.books.map((b) => ({
+                fo: b.fo || '', o: Number.isInteger(b.o) ? b.o : -1,
                   id: b.id, title: b.title, cat: b.cat || '', catName: b.catName || '', last: b.last | 0,
                   trashed: !!b.trashed, trashedAt: b.trashedAt || 0, size: b.size || 0, md5: b.md5 || '',
                   updatedAt: b.updatedAt || 0, deleted: !!b.deleted,
@@ -1116,7 +1206,7 @@ jobs:
             }
 
             // ---------- categories (tombstones are hidden from every list)
-            cats() { return this.data.cats.filter((c) => !c.deleted); }
+            cats() { const p = (c) => (c.o >= 0 ? c.o : 1e9); return this.data.cats.filter((c) => !c.deleted).sort((a, b) => p(a) - p(b)); }
             cat(id) { return this.cats().find((c) => c.id === id) || null; }
             children(parentId) { const p = parentId || ''; return this.cats().filter((c) => c.parent === p); }
             path(id) {
@@ -1140,6 +1230,7 @@ jobs:
               const c = this.cat(id); if (!c) return;
               const t = now();
               const walk = (k) => {
+                for (const x of this.folders()) if (x.cat === k.id) { x.deleted = true; x.updatedAt = t; }
                 for (const ch of this.children(k.id)) walk(ch);
                 for (const b of this.data.books) {
                   if (!b.deleted && !b.trashed && b.cat === k.id) { b.trashed = true; b.trashedAt = t; b.catName = k.name; b.updatedAt = t; }
@@ -1169,7 +1260,43 @@ jobs:
             }
 
             rename(id, title) { const b = this.book(id); if (!b) return; b.title = title; b.updatedAt = now(); this.save(); }
-            moveBook(id, catId) { const b = this.book(id); if (!b) return; b.cat = catId; b.updatedAt = now(); this.save(); }
+            /** phone saveToDownloads(): copy named by title, never overwrites */
+            exportBooks(ids, dir) {
+              let ok = 0, failed = 0, last = '';
+              for (const id of ids) {
+                try {
+                  const b = this.book(id);
+                  const base = (String(b.title).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().slice(0, 150) || 'book').replace(/\.pdf$/i, '');
+                  let out = path.join(dir, base + '.pdf');
+                  for (let n = 1; fs.existsSync(out); n++) out = path.join(dir, base + ' (' + n + ').pdf');
+                  fs.copyFileSync(this.pdfPath(id), out, fs.constants.COPYFILE_EXCL);
+                  ok++; last = out;
+                } catch (_) { failed++; }
+              }
+              return { ok, failed, last };
+            }
+            setOrder(ids) {
+              const all = new Map(this.cats().concat(this.folders(), this.books()).map((x) => [x.id, x]));
+              ids.forEach((id, i) => { const x = all.get(id); if (x && x.o !== i) { x.o = i; x.updatedAt = now(); } });
+              this.save();
+            }
+            renameCat(id, name) { const c = this.cat(id); if (!c || !String(name).trim()) return; c.name = String(name).trim(); c.updatedAt = now(); this.save(); }
+            folders() { return this.data.folders.filter((x) => !x.deleted); }
+            addFolder(name, cat, parent) {
+              const x = { id: newId(), name, cat, parent: parent || '', updatedAt: now(), deleted: false };
+              this.data.folders.push(x); this.save(); return x;
+            }
+            renameFolder(id, name) { const x = this.folders().find((k) => k.id === id); if (!x) return; x.name = name; x.updatedAt = now(); this.save(); }
+            removeFolder(id) {
+              const top = this.folders().find((k) => k.id === id); if (!top) return;
+              const walk = (x) => {
+                x.deleted = true; x.updatedAt = now();
+                for (const b of this.books()) if (!b.trashed && b.fo === x.id) { this.trash(b.id); b.fo = ''; }
+                for (const k of this.folders()) if (k.parent === x.id) walk(k);
+              };
+              walk(top); this.save();
+            }
+            moveBook(id, catId, fo, o) { const b = this.book(id); if (!b) return; b.fo = fo || ''; b.o = Number.isInteger(o) ? o : -1; b.cat = catId; b.updatedAt = now(); this.save(); }
             setLast(id, page) { const b = this.book(id); if (!b || b.last === page) return; b.last = page | 0; b.updatedAt = now(); this.save(); }
 
             trash(id) {
@@ -1271,6 +1398,7 @@ jobs:
             return {
               version: 1,
               cats: mergeList(local.cats, remote.cats),
+              folders: mergeList(local.folders || [], remote.folders || []),
               books: mergeList(local.books, remote.books),
             };
           }
@@ -2284,7 +2412,7 @@ jobs:
           BSHELF_EOF
           cat > src/renderer/app.js <<'BSHELF_EOF'
           'use strict';
-          /** Renderer bootstrap: settings -> theme/language -> library folder (first run asks) -> splash -> app. */
+          /** Renderer bootstrap: settings -> theme/language -> library folder (first run asks) -> loading skeleton -> app. */
           (async function boot() {
             const S = window.api.settings.get();
             Lang.load(S.lang);
@@ -2297,9 +2425,8 @@ jobs:
               await askFolder(def);
             }
 
-            // 2) splash (~1 s) then the app
-            const splash = document.getElementById('splash');
-            Splash.play(splash, bg, () => { splash.remove(); startApp(); });
+            // 2) loading skeleton while the library loads, then the app
+            await startApp();
 
             function askFolder(def) {
               return new Promise((resolve) => {
@@ -2319,8 +2446,14 @@ jobs:
               });
             }
 
-            function startApp() {
-              Home.show(document.getElementById('app'));
+            async function startApp() {
+              const sk = document.createElement('div');
+              sk.id = 'skeleton'; sk.style.background = bg;
+              sk.innerHTML = '<div class="sk sk-head"></div><div class="sk sk-bar"></div><div class="sk-grid">' + '<div class="sk sk-book"></div>'.repeat(12) + '</div>';
+              document.body.appendChild(sk);
+              const minTime = new Promise((r) => setTimeout(r, 1000));
+              try { await Promise.all([Home.show(document.getElementById('app')), minTime]); }
+              finally { sk.remove(); }
             }
           })();
           BSHELF_EOF
@@ -2344,7 +2477,10 @@ jobs:
             const fullName = (id) => path(id).map((c) => c.name).join(' › ');
             const inCat = (id) => books.filter((b) => !b.trashed && b.cat === id);
 
-            async function refresh() { const d = await window.api.lib.get(); cats = d.cats; books = d.books; }
+            let folders = [], fold = '';
+            const folderNow = () => folders.find((x) => x.id === fold && x.cat === sel) || null;
+            const folderOf = (b) => (folders.some((x) => x.id === b.fo && x.cat === b.cat) ? b.fo : '');
+            async function refresh() { const d = await window.api.lib.get(); folders = d.folders || []; cats = d.cats; books = d.books; }
             function ensureSel() {
               if (!cat(sel)) { const top = children(''); sel = top.length ? top[0].id : ''; }
             }
@@ -2420,9 +2556,24 @@ jobs:
               t.style.background = on ? Palette.c.accent : Palette.c.card;
               t.style.borderColor = on || anc ? Palette.c.accent : Palette.c.line;
               t.onclick = () => select(c.id);
-              t.oncontextmenu = (e) => { e.preventDefault(); confirmDeleteCat(c); };   // phone: long-press
+              t.oncontextmenu = (e) => { e.preventDefault(); catMenu(c); };   // phone: long-press
+              t.draggable = true;
+              t.ondragstart = (e) => { dragChip = t; e.dataTransfer.setData('text/plain', c.id); };
+              t.ondragover = (e) => {
+                if (!dragChip || dragChip.parentNode !== t.parentNode) return;
+                e.preventDefault();
+                if (dragChip === t) return;
+                const list = [...t.parentNode.children];
+                t.parentNode.insertBefore(dragChip, list.indexOf(dragChip) < list.indexOf(t) ? t.nextSibling : t);
+              };
+              t.ondrop = (e) => e.preventDefault();
+              t.ondragend = async () => {
+                const ids = [...dragChip.parentNode.children].map((x) => x.dataset.id); dragChip = null;
+                await window.api.lib.setOrder(ids); await refresh(); renderChips();
+              };
               return t;
             }
+            let dragChip = null;
             function revealChip() {
               const p = path(sel);
               chipsBox.querySelectorAll('.chip').forEach((v) => { if (p.some((x) => x.id === v.dataset.id)) v.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' }); });
@@ -2453,7 +2604,18 @@ jobs:
             // ---------------------------------------------------------------- book list
             function renderBooks() {
               listBox.textContent = '';
-              const shown = inCat(sel);
+              if (!folderNow()) fold = '';
+              const addRow = (text, click, menu, id) => {
+                const row = document.createElement('div'); row.className = 'book-row';
+                row.style.borderColor = Palette.c.bookLine; row.style.color = Palette.c.text;
+                row.textContent = text; row.onclick = click; if (id) row.dataset.id = id;
+                row.oncontextmenu = (e) => { e.preventDefault(); if (menu) menu(); };
+                listBox.appendChild(row);
+              };
+              if (fold) addRow('← ' + folderNow().name, () => { fold = folderNow().parent; renderBooks(); });
+              const subs = folders.filter((x) => x.cat === sel && x.parent === fold);
+              for (const x of subs) addRow('📁 ' + x.name, () => { fold = x.id; renderBooks(); }, () => folderMenu(x), x.id);
+              const shown = inCat(sel).filter((b) => folderOf(b) === fold);
               for (const b of shown) {
                 const row = document.createElement('div'); row.className = 'book-row'; row.dataset.id = b.id;
                 row.style.background = 'linear-gradient(to bottom,' + Palette.c.bookTop + ',' + Palette.c.bookBottom + ')';
@@ -2463,13 +2625,153 @@ jobs:
                 row.oncontextmenu = (e) => { e.preventDefault(); bookMenu(b); };   // phone: long-press
                 listBox.appendChild(row);
               }
-              if (!shown.length) {
+              arrange(subs.concat(shown));
+              selectUi(subs, shown);
+              if (!shown.length && !subs.length) {
                 const msg = !cats.length
                   ? Lang.t('No categories yet.\nTap ＋ above to create your first category.', 'এখনো কোনো বিভাগ নেই।\nওপরের ＋ চেপে প্রথম বিভাগ বানান।')
                   : Lang.t('No books in this category yet.\nTap ＋ above to add books.', 'এই বিভাগে এখনো বই নেই।\nওপরের ＋ চেপে বই যোগ করুন।');
-                const e = document.createElement('div'); e.className = 'home-empty'; e.textContent = msg; e.style.color = Palette.c.muted;
+                const e = document.createElement('div'); e.className = 'home-empty'; e.textContent = fold ? Lang.t('This folder is empty.\\nTap ＋ above to add books.', 'এই ফোল্ডার খালি।\\nওপরের ＋ চেপে বই যোগ করুন।') : msg; e.style.color = Palette.c.muted;
                 listBox.appendChild(e);
               }
+            }
+            // saved order first; never-arranged items keep their old order at the end
+            function arrange(items) {
+              const pos = (x) => (x.o >= 0 ? x.o : Number.MAX_SAFE_INTEGER);
+              const rows = () => [...listBox.querySelectorAll('.book-row[data-id]')];
+              const byId = new Map(rows().map((r) => [r.dataset.id, r]));
+              let drag = null;
+              for (const x of items.slice().sort((a, b) => pos(a) - pos(b))) {
+                const row = byId.get(x.id); if (!row) continue;
+                listBox.appendChild(row); row.draggable = true;
+                row.ondragstart = (e) => { drag = row; e.dataTransfer.setData('text/plain', x.id); };
+                row.ondragover = (e) => {
+                  if (!drag) return;
+                  e.preventDefault();
+                  if (drag !== row) { const list = rows(); listBox.insertBefore(drag, list.indexOf(drag) < list.indexOf(row) ? row.nextSibling : row); }
+                };
+                row.ondrop = (e) => e.preventDefault();
+                row.ondragend = async () => { drag = null; await window.api.lib.setOrder(rows().map((r) => r.dataset.id)); await refresh(); renderBooks(); };
+              }
+            }
+            function sortMenu() {
+              Ui.choose({ headIcon: Icon.PENCIL, title: Lang.t('Arrange in order', 'ক্রমানুসারে সাজান'), items: [Lang.t('By Letter', 'অক্ষর অনুযায়ী'), Lang.t('By Number', 'সংখ্যা অনুযায়ী')], icons: [Icon.PENCIL, Icon.PENCIL],
+                pick: async (w) => {
+                  const items = folders.filter((x) => x.cat === sel && x.parent === fold).concat(inCat(sel).filter((b) => folderOf(b) === fold));
+                  const name = (x) => String(x.name || x.title || '').replace(/[০-৯]/g, (c) => c.charCodeAt(0) - 0x9E6);
+                  const letters = (a, b) => name(a).localeCompare(name(b), undefined, { numeric: true, sensitivity: 'base' });
+                  const nums = (x) => (name(x).match(/\d+/g) || []).slice(0, 2).map(Number);
+                  items.sort(w === 0 ? letters : (a, b) => {
+                    const p = nums(a), q = nums(b);
+                    if (!p.length || !q.length) return (q.length ? 1 : 0) - (p.length ? 1 : 0) || letters(a, b);
+                    return p[0] - q[0] || (p[1] ?? -1) - (q[1] ?? -1) || letters(a, b);
+                  });
+                  await window.api.lib.setOrder(items.map((x) => x.id)); await refresh(); renderBooks();
+                  Ui.toast(Lang.t('Arranged in order', 'ক্রমানুসারে সাজানো হয়েছে'));
+                } });
+            }
+            let picked = null, pickedAt = '';   // null = not selecting
+            function selectUi(subs, shown) {
+              if (!picked) return;
+              if (pickedAt !== sel + '/' + fold) { picked = null; return; }
+              const ids = subs.concat(shown).map((x) => x.id);
+              picked = new Set(ids.filter((id) => picked.has(id)));
+              for (const row of listBox.querySelectorAll('.book-row[data-id]')) {
+                const id = row.dataset.id;
+                row.draggable = false; row.oncontextmenu = (e) => e.preventDefault();
+                row.style.outline = picked.has(id) ? '3px solid ' + Palette.c.text : '';
+                row.setAttribute('aria-selected', picked.has(id));
+                if (picked.has(id)) row.textContent = '✓ ' + row.textContent;
+                row.onclick = () => { if (!picked.delete(id)) picked.add(id); renderBooks(); };
+              }
+              const books_ = shown.filter((b) => picked.has(b.id)), dirs = subs.filter((x) => picked.has(x.id));
+              const bar = document.createElement('div'); bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px';
+              const mk = (en, bn, fn, off) => { const b = document.createElement('button'); b.className = 'btn'; b.textContent = Lang.t(en, bn); b.disabled = !!off; b.onclick = fn; bar.appendChild(b); };
+              const set = (list) => { picked = new Set(list); renderBooks(); };
+              const done = async () => { picked = null; await refresh(); renderBooks(); };
+              mk('Select All', 'সব সিলেক্ট', () => set(ids));
+              mk('Select Only Books', 'শুধু বই সিলেক্ট', () => set(shown.map((b) => b.id)));
+              mk('Deselect All', 'সব বাদ', () => set([]));
+              mk('Move', 'সরান', () => moveMany(books_, done), !books_.length || dirs.length);
+              mk('Export to PC', 'পিসিতে এক্সপোর্ট', () => exportList(books_, false), !books_.length);
+              mk('Export to Others', 'অন্যদের কাছে এক্সপোর্ট', () => exportList(books_, true), !books_.length);
+              mk('Export to Drive', 'ড্রাইভে এক্সপোর্ট', () => driveExport(books_), !books_.length);
+              mk('Delete', 'মুছুন', () => Ui.confirm({ icon: Icon.TRASH, title: Lang.t('Delete selected items?', 'সিলেক্ট করাগুলো মুছবেন?'),
+                msg: Lang.t('Selected books, and books inside selected folders, will go to Trash.', 'সিলেক্ট করা বই ও ফোল্ডারের বই ট্র্যাশে যাবে।'), yes: Lang.t('Delete', 'মুছুন'), strong: true,
+                onYes: async () => {
+                  for (const b of books_) await window.api.lib.trash(b.id);
+                  for (const x of dirs) await window.api.lib.removeFolder(x.id);
+                  await done(); Ui.toast(Lang.t('Moved to Trash', 'ট্র্যাশে পাঠানো হয়েছে'));
+                } }), !picked.size);
+              mk('Done', 'শেষ', done);
+              listBox.prepend(bar);
+            }
+            function moveMany(list, done) {
+              const to = [];
+              for (const c of cats) {
+                to.push({ cat: c.id, fo: '', name: fullName(c.id) });
+                for (const x of folders) if (x.cat === c.id) to.push({ cat: c.id, fo: x.id, name: fullName(c.id) + ' › 📁 ' + x.name });
+              }
+              const dest = to.filter((d) => d.cat !== sel || d.fo !== fold);
+              if (!dest.length) { Ui.toast(Lang.t('No other category', 'আর কোনো বিভাগ নেই'), Ui.INFO); return; }
+              Ui.choose({ headIcon: Icon.FOLDER, title: Lang.t('Move to which category?', 'কোন বিভাগে নেবেন?'), items: dest.map((d) => d.name), icons: null,
+                pick: async (i) => { picked = null; await moveWithUndo(list, dest[i].cat, dest[i].fo); } });
+            }
+            async function exportList(list, reveal) {
+              const r = await window.api.lib.exportBooks(list.map((b) => b.id), reveal);
+              if (!r.ok) { Ui.toast(Lang.t('Book file not found', 'বইয়ের ফাইল পাওয়া যায়নি'), Ui.INFO); return; }
+              let m = Lang.t(r.ok + (r.ok === 1 ? ' book' : ' books') + ' saved to Downloads.', Lang.num(r.ok) + ' টি বই ডাউনলোড ফোল্ডারে সেভ হয়েছে।');
+              if (r.failed) m += ' ' + Lang.t(r.failed + ' failed.', Lang.num(r.failed) + ' টি হয়নি।');
+              Ui.toast(m);
+            }
+            async function moveWithUndo(list, catId, fo) {
+              const before = list.map((b) => ({ id: b.id, cat: b.cat, fo: b.fo, o: b.o }));
+              for (const b of list) await window.api.lib.moveBook(b.id, catId, fo);
+              await refresh(); renderBooks();
+              undoToast(list.length === 1 ? Lang.t('Book moved', 'বইটি সরানো হয়েছে') : Lang.t(list.length + ' books moved', Lang.num(list.length) + ' টি বই সরানো হয়েছে'), async () => {
+                await refresh();
+                const alive = before.filter((b) => cat(b.cat));   // the old category may have been deleted meanwhile
+                if (!alive.length) { Ui.toast(Lang.t('The old category no longer exists', 'আগের বিভাগটি আর নেই'), Ui.INFO); return; }
+                for (const b of alive) await window.api.lib.moveBook(b.id, b.cat, b.fo, b.o);
+                await refresh(); renderBooks(); Ui.toast(Lang.t('Restored', 'ফিরিয়ে আনা হয়েছে'));
+              });
+            }
+            const driveFail = (e) => Ui.toast(Lang.t('Google Drive failed: ', 'গুগল ড্রাইভ হয়নি: ') + e, Ui.INFO);
+            async function driveImport(id) {
+              try {
+                Ui.toast(Lang.t('Connecting to Drive', 'ড্রাইভে যুক্ত হচ্ছে'), Ui.PLAIN);
+                const r = await window.api.lib.driveBrowse(id);
+                if (!r) { driveFail(Lang.t('No "Books" folder in this Drive.', 'এই ড্রাইভে "Books" ফোল্ডার নেই।')); return; }
+                const files = r.items.filter((x) => !x.dir), list = r.items.slice();
+                if (files.length > 1) list.unshift({ all: true, name: Lang.t('Select All', 'সব সিলেক্ট') });
+                if (!list.length) { Ui.toast(Lang.t('Nothing here.', 'এখানে কিছু নেই।'), Ui.INFO); return; }
+                Ui.choose({ headIcon: Icon.FOLDER, title: Lang.t('Import from Drive', 'ড্রাইভ থেকে ইমপোর্ট'), items: list.map((x) => (x.dir ? '📁 ' : '') + x.name), icons: null,
+                  pick: async (i) => {
+                    const x = list[i], into = sel;
+                    if (x.dir) { driveImport(x.id); return; }
+                    try {
+                      const got = await withDriveProgress(Lang.t('Downloading…', 'ডাউনলোড হচ্ছে…'), () => window.api.lib.driveFetch(x.all ? files : [x]));
+                      if (got) await startImport(got, into);
+                      else Ui.toast(Lang.t('Cancelled.', 'বাতিল হয়েছে।'), Ui.INFO);
+                    } catch (e) { driveFail(e.message); }
+                  } });
+              } catch (e) { driveFail(e.message); }
+            }
+            async function driveExport(list) {
+              try {
+                const r = await withDriveProgress(Lang.t('Exporting to Drive', 'ড্রাইভে এক্সপোর্ট হচ্ছে'), () => window.api.lib.driveExport(list.map((b) => b.id)));
+                if (r.cancelled) Ui.toast(r.left ? Lang.t('Cancelled, but some items could not be removed from Drive.', 'বাতিল হয়েছে, তবে কিছু জিনিস ড্রাইভ থেকে মোছা যায়নি।') : Lang.t('Cancelled.', 'বাতিল হয়েছে।'), Ui.INFO);
+                else if (r.failed) driveFail(r.error);
+                else Ui.toast(Lang.t(r.ok + ' exported, ' + r.skip + ' already there.', Lang.num(r.ok) + ' টি এক্সপোর্ট, ' + Lang.num(r.skip) + ' টি আগে থেকেই আছে।'));
+              } catch (e) { driveFail(e.message); }
+            }
+            async function withDriveProgress(title, run) {
+              let stopping = false;
+              const pd = Ui.progress(title, () => Ui.confirm({ icon: Icon.TRASH, title: Lang.t('Cancel?', 'বাতিল করবেন?'),
+                msg: Lang.t('Are you sure? All progress will be undone.', 'আপনি কি নিশ্চিত? এ পর্যন্ত যা হয়েছে সব বাদ হয়ে আগের অবস্থায় ফিরে যাবে।'), yes: Lang.t('Yes', 'হ্যাঁ'), strong: true,
+                onYes: () => { stopping = true; pd.set(Lang.t('Cancelling…', 'বাতিল হচ্ছে…'), 0); window.api.lib.driveCancel(); } }));
+              const off = window.api.lib.onDriveProgress((p) => { if (!stopping) pd.set('(' + Lang.num(p.i + 1) + '/' + Lang.num(p.total) + ') ' + p.name, p.i * 100 / p.total); });
+              try { return await run(); } finally { off(); pd.dismiss(); }
             }
             const findRow = (b) => listBox.querySelector('.book-row[data-id="' + b.id + '"]');
 
@@ -2481,11 +2783,16 @@ jobs:
             function showAddMenu() {
               Ui.choose({
                 headIcon: Icon.PLUS, title: Lang.t('Add', 'যোগ করুন'),
-                items: [Lang.t('New category', 'নতুন বিভাগ'), Lang.t('Add books', 'বই যোগ করুন'), Lang.t('Download from internet', 'ইন্টারনেট থেকে ডাউনলোড')],
-                icons: [Icon.FOLDER, Icon.BOOK, Icon.DOWNLOAD],
+                items: [Lang.t('New category', 'নতুন বিভাগ'), Lang.t('Add books', 'বই যোগ করুন'), Lang.t('Download from internet', 'ইন্টারনেট থেকে ডাউনলোড'), Lang.t('Nested folder', 'নেস্টেড ফোল্ডার'), Lang.t('Select', 'সিলেক্ট')],
+                icons: [Icon.FOLDER, Icon.BOOK, Icon.DOWNLOAD, Icon.FOLDER, Icon.BOOK],
                 pick: (w) => {
                   if (w === 0) newCategory(null);
                   else if (w === 1) addBooks();
+                  else if (w === 4) { picked = new Set(); pickedAt = sel + '/' + fold; renderBooks(); }
+                  else if (w === 3) {
+                    if (!cat(sel)) Ui.toast(Lang.t('Create a category first. The folder will be made inside it.', 'আগে একটি বিভাগ বানান। ফোল্ডারটি তার ভিতরে হবে।'), Ui.INFO);
+                    else folderName('', async (n) => { await window.api.lib.addFolder(n, sel, fold); await refresh(); renderBooks(); });
+                  }
                   else Ui.toast(Lang.t('Coming soon', 'শীঘ্রই আসছে'), Ui.PLAIN);
                 },
                 longIdx: 0, onLong: showNestedMenu,   // phone: long-press "New category" -> nested option (right-click here)
@@ -2536,7 +2843,10 @@ jobs:
               });
               let res;
               try {
+                const into = catId === sel ? fold : '';
+                const had = new Set(books.map((b) => b.id));
                 res = await window.api.lib.addBooks(files, catId);
+                if (into) { await refresh(); for (const b of books) if (!had.has(b.id)) await window.api.lib.moveBook(b.id, catId, into); }
                 const n = res.added.length;
                 for (let i = 0; i < n; i++) {   // phone second step: measure every page once, so books open at once
                   const head = '(' + Lang.num(i + 1) + '/' + Lang.num(n) + ') ' + res.added[i].title + '\n' + Lang.t('Measuring pages…', 'পৃষ্ঠার মাপ নেওয়া হচ্ছে…');
@@ -2556,11 +2866,15 @@ jobs:
             function bookMenu(b) {
               Ui.choose({
                 headIcon: Icon.BOOK, title: b.title,
-                items: [Lang.t('Rename', 'নাম বদলান'), Lang.t('Move to another category', 'অন্য বিভাগে নিন'), Lang.t('Delete', 'মুছুন')],
-                icons: [Icon.PENCIL, Icon.FOLDER, Icon.TRASH],
+                items: [Lang.t('Rename', 'নাম বদলান'), Lang.t('Move to another category', 'অন্য বিভাগে নিন'), Lang.t('Delete', 'মুছুন'), Lang.t('Move to folder', 'ফোল্ডারে নিন'), Lang.t('Export to PC', 'পিসিতে এক্সপোর্ট'), Lang.t('Export to Others', 'অন্যদের কাছে এক্সপোর্ট'), Lang.t('Export to Drive', 'ড্রাইভে এক্সপোর্ট')],
+                icons: [Icon.PENCIL, Icon.FOLDER, Icon.TRASH, Icon.FOLDER, Icon.DOWNLOAD, Icon.BOOK, Icon.DOWNLOAD],
                 pick: (w) => {
                   if (w === 0) renameBook(b);
                   else if (w === 1) moveBook(b);
+                  else if (w === 3) toFolder(b);
+                  else if (w === 4) exportList([b], false);
+                  else if (w === 5) exportList([b], true);
+                  else if (w === 6) driveExport([b]);
                   else Ui.confirm({
                     icon: Icon.BOOK, title: Lang.t('Delete this book?', 'বইটি মুছবেন?'),
                     msg: Lang.t('“' + b.title + '” will go to Trash first. You can restore it or delete it forever from Settings.',
@@ -2573,6 +2887,31 @@ jobs:
                   });
                 },
               });
+            }
+            function catMenu(c) {
+              Ui.choose({ headIcon: Icon.FOLDER, title: c.name, items: [Lang.t('Rename category', 'বিভাগের নাম বদলান'), Lang.t('Delete', 'মুছুন')], icons: [Icon.PENCIL, Icon.TRASH],
+                pick: (w) => {
+                  if (w === 1) { confirmDeleteCat(c); return; }
+                  Ui.input({ icon: Icon.PENCIL, title: Lang.t('Rename category', 'বিভাগের নাম বদলান'), hint: Lang.t('Category name', 'বিভাগের নাম'), yes: Lang.t('Save', 'সেভ করুন'), initial: c.name,
+                    onOk: async (name) => { await window.api.lib.renameCat(c.id, name); await refresh(); renderChips(); Ui.toast(Lang.t('Name changed', 'নাম বদলানো হয়েছে')); } });
+                } });
+            }
+            function folderName(initial, ok) {
+              Ui.input({ icon: Icon.FOLDER, title: Lang.t('Folder name', 'ফোল্ডারের নাম'), hint: Lang.t('Folder name', 'ফোল্ডারের নাম'), yes: Lang.t('Save', 'সেভ করুন'), initial, onOk: ok });
+            }
+            function toFolder(b) {
+              const list = [{ id: '', name: Lang.t('Category top level', 'বিভাগের মূল পাতা') }].concat(folders.filter((x) => x.cat === b.cat)).filter((x) => x.id !== folderOf(b));
+              if (!list.length) { Ui.toast(Lang.t('Nothing here yet.', 'এখানে এখনো কিছু নেই।'), Ui.INFO); return; }
+              Ui.choose({ headIcon: Icon.FOLDER, title: Lang.t('Move to folder', 'ফোল্ডারে নিন'), items: list.map((x) => x.name), icons: null,
+                pick: (i) => moveWithUndo([b], b.cat, list[i].id) });
+            }
+            function folderMenu(x) {
+              Ui.choose({ headIcon: Icon.FOLDER, title: x.name, items: [Lang.t('Rename folder', 'ফোল্ডারের নাম বদলান'), Lang.t('Delete', 'মুছুন')], icons: [Icon.PENCIL, Icon.TRASH],
+                pick: (w) => {
+                  if (w === 0) folderName(x.name, async (n) => { await window.api.lib.renameFolder(x.id, n); await refresh(); renderBooks(); });
+                  else Ui.confirm({ icon: Icon.FOLDER, title: Lang.t('Delete this folder?', 'ফোল্ডারটি মুছবেন?'), msg: Lang.t('All books inside will go to Trash.', 'ভিতরের সব বই ট্র্যাশে যাবে।'), yes: Lang.t('Delete', 'মুছুন'), strong: true,
+                    onYes: async () => { await window.api.lib.removeFolder(x.id); await refresh(); renderBooks(); } });
+                } });
             }
             function renameBook(b) {
               Ui.input({
@@ -2587,7 +2926,7 @@ jobs:
               Ui.choose({
                 headIcon: Icon.FOLDER, title: Lang.t('Move to which category?', 'কোন বিভাগে নেবেন?'),
                 items: others.map((c) => fullName(c.id)), icons: null,
-                pick: (idx) => Ui.slideOut(findRow(b), async () => { await window.api.lib.moveBook(b.id, others[idx].id); await refresh(); renderBooks(); }),
+                pick: (idx) => Ui.slideOut(findRow(b), () => moveWithUndo([b], others[idx].id, '')),
               });
             }
 
@@ -2619,7 +2958,26 @@ jobs:
             async function resume() { if (!root) return; await refresh(); ensureSel(); renderChips(); renderBooks(); }
             function isBusy() { return busy; }
 
-            return { show, resume, refresh, isBusy, select };
+            // opened from Settings, like the phone's Edit and Import / Export rows
+            const startSelect = () => { picked = new Set(); pickedAt = sel + '/' + fold; renderBooks(); };
+            const noCat = () => { if (cat(sel)) return false; Ui.toast(Lang.t('No category yet', 'এখনো কোনো বিভাগ নেই'), Ui.INFO); return true; };
+            function openArrange() {
+              if (noCat()) return;
+              sortMenu();
+              Ui.toast(Lang.t('Hold and drag to arrange', 'চেপে ধরে টেনে সাজান'), Ui.PLAIN);
+            }
+            function openImportExport() {
+              if (noCat()) return;
+              Ui.choose({ headIcon: Icon.FOLDER, title: Lang.t('Import / Export', 'ইমপোর্ট / এক্সপোর্ট'),
+                items: [Lang.t('Export to PC', 'পিসিতে এক্সপোর্ট'), Lang.t('Export to Others', 'অন্যদের কাছে এক্সপোর্ট'), Lang.t('Export to Drive', 'ড্রাইভে এক্সপোর্ট'), Lang.t('Import from Drive', 'ড্রাইভ থেকে ইমপোর্ট')],
+                icons: [Icon.DOWNLOAD, Icon.BOOK, Icon.DOWNLOAD, Icon.DOWNLOAD],
+                pick: (w) => {
+                  if (w === 3) { driveImport(''); return; }
+                  startSelect();
+                  Ui.toast(Lang.t('Select books first', 'আগে বই বাছুন'), Ui.PLAIN);
+                } });
+            }
+            return { show, resume, refresh, isBusy, select, openArrange, openImportExport };
           })();
           BSHELF_EOF
           cat > src/renderer/icons.js <<'BSHELF_EOF'
@@ -2808,11 +3166,9 @@ jobs:
           </head>
           <body>
             <div id="app"></div>
-            <canvas id="splash"></canvas>
             <script src="../../node_modules/pdfjs-dist/build/pdf.min.js"></script>
             <script src="lang.js"></script>
             <script src="palette.js"></script>
-            <script src="splash.js"></script>
             <script src="icons.js"></script>
             <script src="ui.js"></script>
             <script src="home.js"></script>
@@ -3417,7 +3773,9 @@ jobs:
               body.append(
                 themeRow(),
                 menuRow(Lang.t('Language', 'ভাষা'), Lang.bn ? 'বাংলা' : 'English', showLanguage, 'set-lang'),
-                menuRow(Lang.t('Trash', 'ট্র্যাশ'), n === 0 ? Lang.t('Empty', 'খালি') : countText(n), showTrash, 'set-trash'),
+                menuRow(Lang.t('Edit', 'এডিট'), Lang.t('Arrange', 'সাজান'), () => { close(); Home.openArrange(); }, 'set-edit'),
+                  menuRow(Lang.t('Import / Export', 'ইমপোর্ট / এক্সপোর্ট'), '', () => { close(); Home.openImportExport(); }, 'set-io'),
+                  menuRow(Lang.t('Trash', 'ট্র্যাশ'), n === 0 ? Lang.t('Empty', 'খালি') : countText(n), showTrash, 'set-trash'),
                 menuRow('Google Drive', driveInfo, showDrive, 'set-drive'),
               );
             }
@@ -3506,18 +3864,22 @@ jobs:
                 msg: Lang.t('“' + b.title + '” cannot be restored. All its drawings will be deleted too.',
                   '“' + b.title + '” আর ফেরানো যাবে না। এর সব দাগও মুছে যাবে।'),
                 yes: Lang.t('Delete forever', 'চিরতরে মুছুন'), strong: true,
-                onYes: () => Ui.slideOut(c, async () => {
-                  await window.api.lib.deleteForever(b.id);
-                  await refreshTrash();
-                  Ui.toast(Lang.t('Deleted forever', 'চিরতরে মুছে ফেলা হয়েছে'));
-                }),
+                onYes: () => Ui.slideOut(c, () => {
+                    hidden.add(b.id); c.style.display = 'none';
+                    undoToast(Lang.t('Deleted forever', 'চিরতরে মুছে ফেলা হয়েছে'),
+                      async () => { hidden.delete(b.id); await refreshTrash(); },
+                      async () => { await window.api.lib.deleteForever(b.id); hidden.delete(b.id); });
+                  }),
               });
               const btns = el('div', 'trash-btns'); btns.append(back, del);
               c.append(el('div', 'trash-title', b.title), sub, btns);
+              if (hidden.has(b.id)) c.style.display = 'none';
               return c;
             }
 
+            const hidden = new Set();
             function confirmEmpty() {
+              if (endUndo) endUndo();
               Ui.confirm({
                 icon: Icon.TRASH, title: Lang.t('Empty Trash?', 'ট্র্যাশ খালি করবেন?'),
                 msg: Lang.t('All books in Trash will be deleted forever. This cannot be undone.',
@@ -3679,128 +4041,19 @@ jobs:
             return { open, close, isOpen };
           })();
           BSHELF_EOF
-          cat > src/renderer/splash.js <<'BSHELF_EOF'
-          'use strict';
-          /**
-           * Port of SplashView.java. Medium book in the centre, pages flip one after another, then fades out.
-           * Desktop timing ~1 s (phone: 1.65 s + 0.25 s): DURATION 800 ms + FADE 200 ms.
-           * Includes the same hidden Morse "SINTHIYA" rows on every page.
-           * A page turning about the spine is a trapezoid; canvas 2D is affine-only, so a rendered page face is
-           * blitted in vertical strips (same look as Matrix.setPolyToPoly).
-           */
-          const Splash = (() => {
-            const DURATION = 800, FADE = 200, BOOK_FRACTION = 0.40;
-            const COVER = '#E6DEC8', GOLD = '#E8C26A', PAGE = '#FBF7EC', PAGE_LINE = '#D2CBB9';
-            const MORSE = ['... .. -. -', '.... .. -.-- .-'];
-            const ROW_UNITS = 37;
-
-            function layout(m) {                       // -> [start,len,start,len,...] in units
-              const out = []; let pos = 0;
-              for (const ch of m) {
-                if (ch === ' ') pos += 2;
-                else { const len = ch === '-' ? 3 : 1; out.push(pos, len); pos += len + 1; }
-              }
-              return out;
-            }
-            const SECRET = [layout(MORSE[0]), layout(MORSE[1])];
-            const seg = (v, a, b) => { const x = Math.max(0, Math.min(1, (v - a) / (b - a))); return x * x * (3 - 2 * x); };
-            const rr = (c, x, y, w, h, r) => { c.beginPath(); c.roundRect ? c.roundRect(x, y, w, h, r) : c.rect(x, y, w, h); };
-
-            function drawPageFace(c, w, h, rounded) {
-              c.fillStyle = PAGE; rr(c, 0, 0, w, h, rounded ? 3 : 2); c.fill();
-              c.strokeStyle = PAGE_LINE; c.lineWidth = 1.2; c.lineCap = 'round';
-              const left = w * 0.14, u = w * 0.72 / ROW_UNITS;
-              let y = h * 0.14, i = 0;
-              while (y < h * 0.88) {
-                const s = SECRET[i % 2], half = c.lineWidth / 2;
-                for (let k = 0; k + 1 < s.length; k += 2) {
-                  let x0 = left + s[k] * u + half, x1 = left + (s[k] + s[k + 1]) * u - half;
-                  if (x1 <= x0) x1 = x0 + 0.01;
-                  c.beginPath(); c.moveTo(x0, y); c.lineTo(x1, y); c.stroke();
-                }
-                y += h * 0.075; i++;
-              }
-              c.lineCap = 'butt';
-            }
-
-            /** one page turning around the spine, theta 0..PI */
-            function flip(c, spine, top, bot, bw, theta, kind) {
-              const cs = Math.cos(theta), sn = Math.sin(theta);
-              if (Math.abs(cs) < 0.03) return;
-              const wL = bw - 2, hL = bot - top, lift = (bot - top) * 0.05 * sn;
-              const xe = spine + wL * cs;
-              const dpr = Math.min(2, window.devicePixelRatio || 1);
-              const off = document.createElement('canvas');
-              off.width = Math.ceil(wL * dpr); off.height = Math.ceil(hL * dpr);
-              const o = off.getContext('2d'); o.scale(dpr, dpr);
-              if (cs > 0) drawPageFace(o, wL, hL, true);
-              else { o.save(); o.translate(wL, 0); o.scale(-1, 1); drawPageFace(o, wL, hL, true); o.restore(); }
-              o.fillStyle = 'rgba(0,0,0,' + (sn * 70 / 255) + ')'; o.fillRect(0, 0, wL, hL);   // shadow while turning
-              const N = 40;
-              for (let i = 0; i < N; i++) {
-                const u0 = i / N, u1 = (i + 1) / N, um = (u0 + u1) / 2;
-                const x0 = spine + (xe - spine) * u0, x1 = spine + (xe - spine) * u1;
-                const l = lift * um;
-                const xa = Math.min(x0, x1), wa = Math.abs(x1 - x0) + 0.6;
-                c.drawImage(off, u0 * off.width, 0, off.width / N + 0.5, off.height, xa, top - l, wa, hL + 2 * l);
-              }
-            }
-
-            function play(canvas, bg, onDone) {
-              const dpr = Math.min(2, window.devicePixelRatio || 1);
-              const W = canvas.clientWidth, H = canvas.clientHeight;
-              canvas.width = W * dpr; canvas.height = H * dpr;
-              const ctx = canvas.getContext('2d'); ctx.scale(dpr, dpr);
-              const layer = document.createElement('canvas'); layer.width = W * dpr; layer.height = H * dpr;
-              const lc = layer.getContext('2d');
-              const t0 = performance.now();
-
-              function frame(now) {
-                const raw = Math.min(1, (now - t0) / DURATION);
-                const t = 0.45 * raw + 0.55 * (raw * raw * (3 - 2 * raw));
-                draw(t);
-                if (raw < 1) requestAnimationFrame(frame);
-                else {
-                  canvas.style.transition = 'opacity ' + FADE + 'ms ease-in-out';
-                  canvas.style.opacity = '0';
-                  setTimeout(onDone, FADE);
-                }
-              }
-
-              function draw(t) {
-                ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
-                const bw = Math.min(W * BOOK_FRACTION, H * 0.28), bh = bw * 1.34;
-                const cx = W / 2, cy = H / 2 - H * 0.02;
-                const appear = seg(t, 0, 0.12);
-                const th = [0, 1, 2, 3].map((i) => Math.PI * seg(t, 0.06 + 0.14 * i, 0.46 + 0.14 * i));
-                const shift = seg(t, 0.06, 0.88);
-                const spine = cx - (bw / 2) * (1 - shift), top = cy - bh / 2, bot = cy + bh / 2, ext = 4;
-                lc.setTransform(dpr, 0, 0, dpr, 0, 0); lc.clearRect(0, 0, W, H);
-                const sc = 0.86 + 0.14 * appear;
-                lc.translate(cx, cy); lc.scale(sc, sc); lc.translate(-cx, -cy);
-                lc.fillStyle = 'rgba(0,0,0,0.15)'; rr(lc, spine - bw * shift - ext, bot + 2, bw * (1 + shift) + 2 * ext, 9, 8); lc.fill();
-                let lf = 0; for (let i = 0; i < 4; i++) lf = Math.max(lf, Math.max(0, -Math.cos(th[i])));
-                lc.fillStyle = COVER;
-                if (lf > 0.01) { const lw = (bw - 2) * lf; rr(lc, spine - lw - ext * lf, top - ext, lw + ext * lf + 2, bh + 2 * ext, 6); lc.fill(); }
-                rr(lc, spine, top - ext, bw + ext, bh + 2 * ext, 6); lc.fill();
-                lc.save(); lc.translate(spine, top); drawPageFace(lc, bw - 2, bh, false); lc.restore();
-                for (let i = 3; i >= 0; i--) if (Math.cos(th[i]) > 0) flip(lc, spine, top, bot, bw, th[i], 1 + (i % 2));
-                for (let i = 0; i < 4; i++) if (Math.cos(th[i]) <= 0) flip(lc, spine, top, bot, bw, th[i], 1 + (i % 2));
-                lc.fillStyle = 'rgba(0,0,0,0.2)'; lc.fillRect(spine - 1, top, 2, bh);
-                ctx.globalAlpha = appear; ctx.drawImage(layer, 0, 0, W, H); ctx.globalAlpha = 1;
-              }
-              requestAnimationFrame(frame);
-            }
-            return { play };
-          })();
-          BSHELF_EOF
           cat > src/renderer/style.css <<'BSHELF_EOF'
           /* Bangla-capable font stack (Windows ships Nirmala UI; Noto Sans Bengali if installed). */
           :root { --font: "Segoe UI", "Nirmala UI", "Noto Sans Bengali", "Vrinda", system-ui, sans-serif; }
           * { box-sizing: border-box; }
           html, body { margin: 0; height: 100%; overflow: hidden; background: var(--homeBg); color: var(--text); font-family: var(--font); user-select: none; }
           #app { position: absolute; inset: 0; display: flex; flex-direction: column; }
-          #splash { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 9999; pointer-events: none; }
+          #skeleton { position: fixed; inset: 0; z-index: 9999; padding: 24px; overflow: hidden; }
+          .sk { background: rgba(128,128,128,0.22); border-radius: 10px; animation: sk-pulse 1.1s ease-in-out infinite; }
+          .sk-head { width: 220px; height: 36px; margin-bottom: 20px; }
+          .sk-bar { height: 44px; margin-bottom: 24px; }
+          .sk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 20px; }
+          .sk-book { aspect-ratio: 3 / 4; }
+          @keyframes sk-pulse { 50% { opacity: 0.45; } }
           /* Placeholder dialog used by the first-run folder picker; restyled to the phone's Ui.java dialogs in stage 2. */
           .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; z-index: 5000; }
           .dialog { width: 440px; max-width: 92vw; background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 22px; }
@@ -3940,6 +4193,21 @@ jobs:
            * Desktop additions: Esc closes a dialog, Enter confirms an input, right-click = the phone's long-press.
            * Toast types: Ui.OK / Ui.INFO / Ui.WARN / Ui.PLAIN (no icon).
            */
+          let endUndo = null;   // phone undoToast(): 6 s; a new toast finishes the previous one
+          function undoToast(msg, undo, expire) {
+            if (endUndo) endUndo();
+            const t = document.createElement('div'); t.textContent = msg;
+            t.style.cssText = 'position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:4999;padding:12px 20px;border-radius:22px;text-align:center';
+            t.style.background = Palette.c.text; t.style.color = Palette.c.homeBg;
+            const u = document.createElement('button'); u.textContent = Lang.t('By mistake? Undo', 'ভুলে হয়েছে? Undo');
+            u.style.cssText = 'display:block;margin:6px auto 0;border:0;background:none;color:inherit;font-weight:bold;cursor:pointer';
+            t.appendChild(u); document.body.appendChild(t);
+            const close = () => { clearTimeout(timer); t.remove(); if (endUndo === finish) endUndo = null; };
+            const finish = () => { close(); if (expire) expire(); };
+            const timer = setTimeout(finish, 6000);
+            endUndo = finish;
+            u.onclick = () => { close(); undo(); };
+          }
           const Ui = (() => {
             const OK = 0, INFO = 1, WARN = 2, PLAIN = 3;
             const RED = '#E5322D';
