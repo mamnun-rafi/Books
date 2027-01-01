@@ -10831,24 +10831,7 @@ jobs:
 
      /** Privacy ও ব্যবহার নির্দেশিকার পাতা। ওপরের ডানে ভাষা বদলানো যায় (শুধু এই পাতার)। */
      final class InfoPage {
-     // প্রতিটি অংশ: {English শিরোনাম, বাংলা শিরোনাম, English লেখা, বাংলা লেখা}
-     private static final String[][] PARTS = {
-     {"Privacy", "প্রাইভেসি",
-     "• Your books and drawings stay inside the app on your phone.\n• No ads, no tracking, no server of our own.\n• Uninstalling the app deletes them. Export important books first.",
-     "• আপনার বই ও দাগ ফোনে অ্যাপের ভেতরেই থাকে।\n• বিজ্ঞাপন, ট্র্যাকিং বা আমাদের নিজস্ব সার্ভার নেই।\n• অ্যাপ আনইনস্টল করলে এগুলো মুছে যায়। জরুরি বই আগে এক্সপোর্ট করুন।"},
-     {"Internet & Permissions", "ইন্টারনেট ও অনুমতি",
-     "• GitHub: checks for updates when Settings opens, and downloads them.\n• Google Drive: only when you use it. Google grants access to your whole Drive; the app uses it for book import and export.\n• Storage: to save exported books. Install: to install updates.",
-     "• GitHub: Settings খুললে আপডেট খোঁজে এবং আপডেট নামায়।\n• Google Drive: শুধু আপনি ব্যবহার করলে। গুগল পুরো Drive-এর অনুমতি দেয়; অ্যাপ তা বই আনা-নেওয়ায় ব্যবহার করে।\n• Storage: বই এক্সপোর্ট করতে। Install: আপডেট ইনস্টল করতে।"},
-     {"Hidden Actions", "লুকানো কাজ",
-     "• Double-tap “Book Shelf”: Settings\n• Hold “New Category” in ＋: nested category or folder\n• Hold a category, folder or book: its menu\n• Swipe the book list: next or previous category\n• Hold “Edit” in Settings: arrange by letter or number\n• Hold “Select All” in Export: books only\n• Hold a Google account: remove it",
-     "• “Book Shelf” লেখায় দুইবার চাপ: Settings\n• ＋ মেনুর “নতুন বিভাগ” চেপে ধরা: নেস্টেড বিভাগ বা ফোল্ডার\n• বিভাগ, ফোল্ডার বা বই চেপে ধরা: মেনু\n• বইয়ের তালিকা বাঁয়ে-ডানে টানা: পরের বা আগের বিভাগ\n• Settings-এ “এডিট” চেপে ধরা: অক্ষর বা সংখ্যা অনুযায়ী সাজানো\n• Export-এ “সব বাছুন” চেপে ধরা: শুধু বই\n• গুগল অ্যাকাউন্ট চেপে ধরা: তালিকা থেকে সরানো"},
-     {"Books", "বই",
-     "• ＋: create a category, then add books.\n• Edit: drag to arrange, select, move or delete.\n• Import / Export: phone, other apps or Drive.\n• Trash: restore or delete forever.\n• Update: install the latest version.",
-     "• ＋: বিভাগ বানিয়ে বই যোগ করুন।\n• এডিট: টেনে সাজান, বাছুন, সরান বা মুছুন।\n• ইমপোর্ট / এক্সপোর্ট: ফোন, অন্য অ্যাপ বা Drive।\n• ট্র্যাশ: ফিরিয়ে আনুন বা চিরতরে মুছুন।\n• আপডেট: নতুন ভার্সন ইনস্টল।"},
-     {"Reading & Drawing", "পড়া ও দাগ দেওয়া",
-     "• Tap the page number to jump to a page.\n• Two fingers zoom and move; double-tap zooms with the Hand tool.\n• Pencil icon: pen, highlight, select, text, star, shapes, colour and size.\n• Eraser, Undo and Redo fix mistakes.\n• Delete removes selected drawings; hold it to clear the page.",
-     "• পৃষ্ঠা নম্বরে চাপ দিয়ে যেকোনো পৃষ্ঠায় যান।\n• দুই আঙুলে জুম ও সরানো; Hand টুলে দুইবার চাপলে জুম।\n• পেনসিল আইকন: কলম, হাইলাইট, সিলেক্ট, লেখা, তারা, আকৃতি, রং ও মাপ।\n• ইরেজার, Undo ও Redo দিয়ে ভুল ঠিক করুন।\n• Delete বাছা দাগ মোছে; চেপে ধরলে পুরো পৃষ্ঠা।"}
-     };
+          private static int tab = 0;
 
      static void show(final Activity a, final Palette p) {
      final Dialog d = new Dialog(a, android.R.style.Theme_Material_Light_NoActionBar);
@@ -10862,6 +10845,7 @@ jobs:
      if (!p.dark) {
      d.getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
      }
+     tab = 0;
      draw(a, p, d, page, Lang.bn);
      d.show();
      }
@@ -10879,33 +10863,71 @@ jobs:
      lang.setOnClickListener(v -> draw(a, p, d, page, !bn));
      bar.addView(lang);
      page.addView(bar);
+     LinearLayout tabs = new LinearLayout(a);
+     tabs.setPadding(dp(a, 12), 0, dp(a, 12), dp(a, 8));
+     page.addView(tabs);
      LinearLayout list = new LinearLayout(a);
      list.setOrientation(LinearLayout.VERTICAL);
      list.setPadding(dp(a, 16), dp(a, 8), dp(a, 16), dp(a, 24));
-     for (String[] part : PARTS) {
-     LinearLayout card = new LinearLayout(a);
+     LinearLayout card = null;
+     int n = -1;
+     try (java.util.Scanner in = new java.util.Scanner(a.getAssets().open("manual.txt"), "UTF-8")) {
+     while (in.hasNextLine()) {
+     String line = in.nextLine().trim();
+     if (line.isEmpty()) {
+     continue;
+     }
+     char mark = line.charAt(0);
+     String[] two = (mark == '#' || mark == '=' ? line.substring(1) : line).split("\\|", 2);
+     String text = two[bn && two.length > 1 ? 1 : 0];
+     if (mark == '#') {
+     final int i = ++n;
+     TextView t = Ui.button(a, p, text, 0);
+     t.setTextSize(13);
+     t.setPadding(0, dp(a, 10), 0, dp(a, 10));
+     t.setBackground(p.box(a, i == tab ? p.accent : p.card, i == tab ? p.accent : p.line, 20));
+     t.setTextColor(i == tab ? p.onAccent : p.title);
+     t.setGravity(android.view.Gravity.CENTER);
+     t.setOnClickListener(v -> {
+     tab = i;
+     draw(a, p, d, page, bn);
+     });
+     LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, -2, 1f);
+     tp.setMargins(dp(a, 3), 0, dp(a, 3), 0);
+     tabs.addView(t, tp);
+     } else if (n != tab) {
+     continue;
+     } else if (mark == '=') {
+     card = new LinearLayout(a);
      card.setOrientation(LinearLayout.VERTICAL);
      card.setPadding(dp(a, 16), dp(a, 14), dp(a, 16), dp(a, 16));
      card.setBackground(p.box(a, p.card, p.line, 14));
-     card.addView(Palette.tv(a, part[bn ? 1 : 0], 17, p.title, true));
-     TextView t = Palette.tv(a, part[bn ? 3 : 2], 15, p.body, false);
-     t.setPadding(0, dp(a, 8), 0, 0);
-     t.setLineSpacing(0f, 1.25f);
-     card.addView(t);
+     card.addView(Palette.tv(a, text, 17, p.title, true));
      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
      lp.bottomMargin = dp(a, 12);
      list.addView(card, lp);
+     } else if (card != null) {
+     TextView t = Palette.tv(a, "•  " + text, 15, p.body, false);
+     t.setPadding(0, dp(a, 8), 0, 0);
+     t.setLineSpacing(0f, 1.2f);
+     card.addView(t);
+     }
+     }
+     } catch (java.io.IOException e) {
+     list.addView(Palette.tv(a, "manual.txt not found", 15, p.body, false));
      }
      ScrollView sv = new ScrollView(a);
      sv.addView(list);
      page.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
      }
-
+     
      private static int dp(Activity a, int v) {
      return Palette.dp(a, v);
      }
      }
      BOIGHOR_EOF
+     mkdir -p app/src/main/assets
+     cp manual.txt app/src/main/assets/manual.txt
      cat > app/src/main/java/com/boighor/app/ShareProvider.java <<'BOIGHOR_EOF'
      package com.boighor.app;
 
