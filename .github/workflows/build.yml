@@ -6508,8 +6508,8 @@ jobs:
      private View pill(int icon, String text, boolean filled, boolean active) {
      LinearLayout p = new LinearLayout(this);
      p.setGravity(Gravity.CENTER);
-     p.setBackground(pal.box(this, filled ? pal.line : pal.bg, filled ? 0 : pal.line, 24));
-     int color = active ? pal.title : pal.muted;
+     p.setBackground(pal.box(this, filled ? (active ? Ui.RED : pal.line) : pal.bg, filled ? 0 : pal.line, 24));
+     int color = active ? (filled ? 0xFFFFFFFF : pal.title) : pal.muted;
      p.addView(new IconView(this, icon, color), new LinearLayout.LayoutParams(dp(22), dp(22)));
      TextView t = Palette.tv(this, text, 16, color, true);
      t.setPadding(dp(10), 0, 0, 0);
