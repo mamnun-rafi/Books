@@ -619,7 +619,7 @@ jobs:
      // আপলোড (ওপরমুখী তীর + ট্রে)
      static final int UPLOAD = 32;
      // ক্লাউড (ওপর-নিচ তীর) ও কাগজের প্লেন (পাঠানো)
-     static final int CLOUD = 33, SEND = 34, SWAP = 35, DRIVE_OUT = 36, DRIVE_IN = 37, CLOUD_UP = 38, CLOUD_DOWN = 39, GDRIVE = 40, XMARK = 41;
+     static final int CLOUD = 33, SEND = 34, SWAP = 35, DRIVE_OUT = 36, DRIVE_IN = 37, CLOUD_UP = 38, CLOUD_DOWN = 39, GDRIVE = 40, XMARK = 41, CANCELX = 42;
 
      private static final float STROKE_K = 0.82f;   // রেখা একটু সরু (১.০ = আগের মতো)
 
@@ -1022,6 +1022,12 @@ jobs:
      case GDRIVE:
      poly(c, true, -0.45f, -1.25f, 0.45f, -1.25f, 1.45f, 0.5f, 1.0f, 1.25f, -1.0f, 1.25f, -1.45f, 0.5f);
      poly(c, true, 0f, -0.45f, 0.55f, 0.5f, -0.55f, 0.5f);
+     break;
+     case CANCELX:   // ফাঁকযুক্ত গোল, ভিতরে ক্রস
+     rf.set(px(-1.45f), py(-1.45f), px(1.45f), py(1.45f));
+     c.drawArc(rf, -20f, 320f, false, p);
+     line(c, -0.6f, -0.6f, 0.6f, 0.6f);
+     line(c, -0.6f, 0.6f, 1.15f, -1.15f);
      break;
      case XMARK:
      line(c, -0.9f, -0.9f, 0.9f, 0.9f);
@@ -2111,8 +2117,13 @@ jobs:
      Ui.slideOut(findRow(b.id), () -> {
      ArrayList<Store.Book> one = new ArrayList<Store.Book>();
      one.add(b);
+     final Runnable back = store.places(one);
      store.moveBooks(one, cat, folder);
      renderBooks();
+     Ui.undoToast(this, pal, Lang.t("Book moved", "বইটি সরানো হয়েছে"), () -> {
+     back.run();
+     renderBooks();
+     }, () -> { });
      });
      });
      }
@@ -2528,11 +2539,15 @@ jobs:
      Ui.toast(this, pal, Lang.t("The books are already here", "বইগুলো এখানেই আছে"), Ui.INFO);
      return;
      }
+     final Runnable back = store.places(go);
      store.moveBooks(go, cat, folder);
      picked.clear();
      renderBooks();
-     Ui.toast(this, pal, Lang.t(Palette.bn(go.size()) + (go.size() == 1 ? " book moved" : " books moved"),
-     Palette.bn(go.size()) + " টি বই সরানো হয়েছে"));
+     Ui.undoToast(this, pal, Lang.t(Palette.bn(go.size()) + (go.size() == 1 ? " book moved" : " books moved"),
+     Palette.bn(go.size()) + " টি বই সরানো হয়েছে"), () -> {
+     back.run();
+     renderBooks();
+     }, () -> { });
      });
      }
 
@@ -5565,12 +5580,18 @@ jobs:
      emptyAll = Ui.button(this, pal, Lang.t("Empty all", "সব মুছুন"), 0);
      emptyAll.setVisibility(View.GONE);
      emptyAll.setOnClickListener(v -> Ui.confirm(this, pal, IconView.TRASH, Lang.t("Empty Trash?", "ট্র্যাশ খালি করবেন?"),
-     Lang.t("All books in Trash will be deleted forever. This cannot be undone.",
-     "ট্র্যাশের সব বই চিরতরে মুছে যাবে। এটি আর ফেরানো যাবে না।"),
+     Lang.t("All books in Trash will be deleted forever. You can undo for a few seconds.",
+     "ট্র্যাশের সব বই চিরতরে মুছে যাবে। কয়েক সেকেন্ডের মধ্যে Undo করা যাবে।"),
      Lang.t("Empty all", "সব মুছুন"), Lang.t("Cancel", "থাক"), true, () -> {
-     store.emptyTrash();
+     final ArrayList<Store.Book> gone = store.trashList();
+     store.hide(gone);
      showTrash();
-     Ui.toast(this, pal, Lang.t("Trash is empty", "ট্র্যাশ খালি হয়েছে"));
+     Ui.undoToast(this, pal, Lang.t("Trash is empty", "ট্র্যাশ খালি হয়েছে"), () -> {
+     store.unhide(gone);
+     if (inTrash) {
+     showTrash();
+     }
+     }, () -> store.purge(gone));
      }));
      bar.addView(emptyAll, new LinearLayout.LayoutParams(WRAP, WRAP));
      dlBack = Ui.button(this, pal, Lang.t("Back", "ফিরে যান"), 0);
@@ -6434,13 +6455,20 @@ jobs:
      }));
      TextView del = Ui.button(this, pal, Lang.t("Delete forever", "চিরতরে মুছুন"), 2);
      del.setOnClickListener(v -> Ui.confirm(this, pal, IconView.BOOK, Lang.t("Delete forever?", "চিরতরে মুছবেন?"),
-     Lang.t("“" + b.title + "” cannot be restored. All its drawings will be deleted too.",
-     "“" + b.title + "” আর ফেরানো যাবে না। এর সব দাগও মুছে যাবে।"),
+     Lang.t("“" + b.title + "” and its drawings will be deleted. You can undo for a few seconds.",
+     "“" + b.title + "” ও এর সব দাগ মুছে যাবে। কয়েক সেকেন্ডের মধ্যে Undo করা যাবে।"),
      Lang.t("Delete forever", "চিরতরে মুছুন"), Lang.t("Cancel", "থাক"), true, () -> {
      Ui.slideOut(card, () -> {
-     store.deleteForever(b);
+     final ArrayList<Store.Book> gone = new ArrayList<Store.Book>();
+     gone.add(b);
+     store.hide(gone);
      showTrash();
-     Ui.toast(this, pal, Lang.t("Deleted forever", "চিরতরে মুছে ফেলা হয়েছে"));
+     Ui.undoToast(this, pal, Lang.t("Deleted forever", "চিরতরে মুছে ফেলা হয়েছে"), () -> {
+     store.unhide(gone);
+     if (inTrash) {
+     showTrash();
+     }
+     }, () -> store.purge(gone));
      });
      }));
      LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, WRAP, 1f);
@@ -7183,6 +7211,53 @@ jobs:
      }
 
      /** চিরতরে মুছে ফেলে: PDF ফাইল, দাগের ফাইল ও মাপের ফাইল তিনটিই যায়। */
+     private final java.util.HashSet<String> held = new java.util.HashSet<String>();
+     
+     /** তালিকা থেকে সরায়, কিন্তু Undo-র সময় পর্যন্ত ফাইল রেখে দেয়। */
+     void hide(ArrayList<Book> list) {
+     for (Book b : list) {
+     held.add(b.file);
+     books.remove(b);
+     }
+     save();
+     }
+     
+     void unhide(ArrayList<Book> list) {
+     for (Book b : list) {
+     held.remove(b.file);
+     books.add(b);
+     }
+     save();
+     }
+     
+     void purge(ArrayList<Book> list) {
+     for (Book b : list) {
+     held.remove(b.file);
+     deleteForever(b);
+     }
+     }
+     
+     /** বইগুলোর এখনকার জায়গা মনে রাখে; ফেরত পাওয়া Runnable সেখানে ফিরিয়ে দেয়। */
+     Runnable places(ArrayList<Book> list) {
+     final ArrayList<Runnable> back = new ArrayList<Runnable>();
+     for (final Book b : list) {
+     final String cat = b.cat;
+     final String folder = b.folder;
+     final int ord = b.ord;
+     back.add(() -> {
+     b.cat = cat;
+     b.folder = folder;
+     b.ord = ord;
+     });
+     }
+     return () -> {
+     for (Runnable r : back) {
+     r.run();
+     }
+     save();
+     };
+     }
+     
      void deleteForever(Book b) {
      new File(b.file).delete();
      PageCache.clear(pageDir(b.id));
@@ -7238,7 +7313,7 @@ jobs:
      used = true;
      }
      }
-     if (!used) {
+     if (!used && !held.contains(f.getAbsolutePath())) {
      f.delete();
      }
      }
@@ -7526,6 +7601,52 @@ jobs:
      // ২) নিচে ভেসে ওঠা ছোট বার্তা (গাঢ় থিমে সাদা পট্টি, হালকা থিমে কালো পট্টি)
      // =====================================================================
 
+     private static Runnable pendingUndo;
+     
+     /** বার্তার নিচে "Undo"। সময় পেরোলে (বা নতুন Undo বার্তা এলে) expire একবার চলে। */
+     static void undoToast(Activity a, Palette p, String msg, Runnable undo, Runnable expire) {
+     if (pendingUndo != null) {
+     pendingUndo.run();
+     }
+     final FrameLayout host = a.findViewById(android.R.id.content);
+     final LinearLayout t = new LinearLayout(a);
+     t.setOrientation(LinearLayout.VERTICAL);
+     t.setGravity(Gravity.CENTER_HORIZONTAL);
+     t.setPadding(dp(a, 20), dp(a, 12), dp(a, 20), dp(a, 4));
+     t.setBackground(fill(p.text, dp(a, 22)));
+     t.setElevation(dp(a, 8));
+     t.addView(txt(a, msg, 14, p.bg, false), new LinearLayout.LayoutParams(WRAP, WRAP));
+     TextView u = txt(a, Lang.t("By mistake? Undo", "ভুলে হয়েছে? Undo"), 15, p.bg, true);
+     u.setPadding(dp(a, 16), dp(a, 10), dp(a, 16), dp(a, 10));
+     t.addView(u, new LinearLayout.LayoutParams(WRAP, WRAP));
+     FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(WRAP, WRAP,
+     Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+     lp.bottomMargin = dp(a, 48);
+     host.addView(t, lp);
+     fadeIn(t);
+     final boolean[] over = {false};
+     final Runnable end = () -> {
+     if (over[0]) {
+     return;
+     }
+     over[0] = true;
+     pendingUndo = null;
+     host.removeView(t);
+     expire.run();
+     };
+     pendingUndo = end;
+     new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(end, 6000);
+     u.setOnClickListener(v -> {
+     if (over[0]) {
+     return;
+     }
+     over[0] = true;
+     pendingUndo = null;
+     host.removeView(t);
+     undo.run();
+     });
+     }
+     
      static void toast(Activity a, Palette p, String msg) {
      toast(a, p, msg, OK);
      }
@@ -7542,7 +7663,7 @@ jobs:
      t.setPadding(dp(a, 12), dp(a, 8), dp(a, 18), dp(a, 8));
      t.setBackground(fill(p.text, dp(a, 26)));
      t.setElevation(dp(a, 8));
-     boolean plain = type == PLAIN;
+     boolean plain = true;
      if (!plain) {
      t.addView(new IconView(a, icon, p.bg), new LinearLayout.LayoutParams(dp(a, 28), dp(a, 28)));
      }
@@ -7685,7 +7806,7 @@ jobs:
      /** icon: বাক্সের বাঁ পাশের আইকন (বই মোছায় BOOK, বিভাগ মোছায় FOLDER)। */
      static void confirm(Activity a, Palette p, int icon, String title, String msg, String yes, String no,
      boolean strong, final Runnable onYes) {
-     Shell sh = shell(a, p, icon, strong ? RED : p.text, title);
+     Shell sh = shell(a, p, icon, icon == IconView.CANCELX ? 0xFFB71C1C : (strong ? RED : p.text), title);
      TextView m = txt(a, msg, 15, p.sub, false);
      m.setLineSpacing(0f, 1.15f);
      m.setPadding(0, dp(a, 4), 0, dp(a, 20));
@@ -7919,7 +8040,7 @@ jobs:
      Dialog d = make(a, wrap, false);
      d.show();
      final Prog pg = new Prog(d, m, pc, bar);
-     x.setOnClickListener(v -> confirm(a, p, Lang.t("Cancel?", "বাতিল করবেন?"),
+     x.setOnClickListener(v -> confirm(a, p, IconView.CANCELX, Lang.t("Cancel?", "বাতিল করবেন?"),
      Lang.t("Are you sure? All progress will be undone.", "আপনি কি নিশ্চিত? এ পর্যন্ত যা হয়েছে সব বাদ হয়ে আগের অবস্থায় ফিরে যাবে।"),
      Lang.t("Yes", "হ্যাঁ, নিশ্চিত"), Lang.t("No", "না"), true, () -> {
      if (!d.isShowing()) {
