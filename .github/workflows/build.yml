@@ -619,7 +619,7 @@ jobs:
      // আপলোড (ওপরমুখী তীর + ট্রে)
      static final int UPLOAD = 32;
      // ক্লাউড (ওপর-নিচ তীর) ও কাগজের প্লেন (পাঠানো)
-     static final int CLOUD = 33, SEND = 34, SWAP = 35, DRIVE_OUT = 36, DRIVE_IN = 37, CLOUD_UP = 38, CLOUD_DOWN = 39, GDRIVE = 40, XMARK = 41, CANCELX = 42;
+     static final int CLOUD = 33, SEND = 34, SWAP = 35, DRIVE_OUT = 36, DRIVE_IN = 37, CLOUD_UP = 38, CLOUD_DOWN = 39, GDRIVE = 40, XMARK = 41, CANCELX = 42, HISTORY = 43, TRASHX = 44;
 
      private static final float STROKE_K = 0.82f;   // রেখা একটু সরু (১.০ = আগের মতো)
 
@@ -1002,14 +1002,12 @@ jobs:
      case CLOUD_UP:
      case CLOUD_DOWN: {
      path.reset();
-     path.moveTo(px(-0.5f), py(0.95f));
      rf.set(px(-1.55f), py(-0.45f), px(-0.15f), py(0.95f));
      path.arcTo(rf, 90f, 180f);
      rf.set(px(-0.85f), py(-1.2f), px(0.85f), py(0.5f));
      path.arcTo(rf, 190f, 160f);
      rf.set(px(0.15f), py(-0.45f), px(1.55f), py(0.95f));
      path.arcTo(rf, -90f, 180f);
-     path.lineTo(px(0.5f), py(0.95f));
      c.drawPath(path, p);
      line(c, 0f, 0f, 0f, 1.45f);
      if (kind == CLOUD_UP) {
@@ -1028,6 +1026,20 @@ jobs:
      c.drawArc(rf, -20f, 320f, false, p);
      line(c, -0.6f, -0.6f, 0.6f, 0.6f);
      line(c, -0.6f, 0.6f, 1.15f, -1.15f);
+     break;
+     case HISTORY:
+     rf.set(px(-1.1f), py(-1.2f), px(1.3f), py(1.2f));
+     c.drawArc(rf, -160f, 320f, false, p);
+     head(c, -1.05f, 0.4f, 0f, 1f);
+     line(c, 0.1f, -0.6f, 0.1f, 0.05f);
+     line(c, 0.1f, 0.05f, 0.65f, 0.4f);
+     break;
+     case TRASHX:
+     line(c, -1.2f, -0.9f, 1.2f, -0.9f);
+     line(c, -0.45f, -1.35f, 0.45f, -1.35f);
+     poly(c, false, -0.9f, -0.9f, -0.9f, 1.35f, 0.9f, 1.35f, 0.9f, -0.9f);
+     line(c, -0.35f, -0.15f, 0.35f, 0.6f);
+     line(c, 0.35f, -0.15f, -0.35f, 0.6f);
      break;
      case XMARK:
      line(c, -0.9f, -0.9f, 0.9f, 0.9f);
@@ -2428,7 +2440,7 @@ jobs:
      }
 
      private FrameLayout.LayoutParams markParams() {
-     FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(26), dp(26), Gravity.END | Gravity.CENTER_VERTICAL);
+     FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.END | Gravity.CENTER_VERTICAL);
      lp.rightMargin = dp(16);
      return lp;
      }
@@ -5537,6 +5549,8 @@ jobs:
      private TextView title;
      private TextView emptyAll;      // "সব মুছুন" বোতাম
      private LinearLayout body;
+     private LinearLayout trashBar;
+     private final java.util.LinkedHashSet<String> trashSel = new java.util.LinkedHashSet<String>();
      private boolean inTrash = false;
      private boolean inLang = false;
      private boolean inDl = false;                 // "ফোনে ডাউনলোড" পাতা খোলা আছে কিনা
@@ -5577,22 +5591,19 @@ jobs:
      title = Palette.tv(this, Lang.t("Settings", "সেটিংস"), 22, pal.title, true);
      title.setPadding(dp(14), 0, dp(8), 0);
      bar.addView(title, new LinearLayout.LayoutParams(0, WRAP, 1f));
-     emptyAll = Ui.button(this, pal, Lang.t("Empty all", "সব মুছুন"), 0);
+     emptyAll = Ui.button(this, pal, Lang.t("Select All", "সব বাছুন"), 0);
      emptyAll.setVisibility(View.GONE);
-     emptyAll.setOnClickListener(v -> Ui.confirm(this, pal, IconView.TRASH, Lang.t("Empty Trash?", "ট্র্যাশ খালি করবেন?"),
-     Lang.t("All books in Trash will be deleted forever. You can undo for a few seconds.",
-     "ট্র্যাশের সব বই চিরতরে মুছে যাবে। কয়েক সেকেন্ডের মধ্যে Undo করা যাবে।"),
-     Lang.t("Empty all", "সব মুছুন"), Lang.t("Cancel", "থাক"), true, () -> {
-     final ArrayList<Store.Book> gone = store.trashList();
-     store.hide(gone);
-     showTrash();
-     Ui.undoToast(this, pal, Lang.t("Trash is empty", "ট্র্যাশ খালি হয়েছে"), () -> {
-     store.unhide(gone);
-     if (inTrash) {
-     showTrash();
+     emptyAll.setOnClickListener(v -> {
+     ArrayList<Store.Book> all = store.trashList();
+     if (trashSel.size() == all.size()) {
+     trashSel.clear();
+     } else {
+     for (Store.Book b : all) {
+     trashSel.add(b.id);
      }
-     }, () -> store.purge(gone));
-     }));
+     }
+     drawTrash();
+     });
      bar.addView(emptyAll, new LinearLayout.LayoutParams(WRAP, WRAP));
      dlBack = Ui.button(this, pal, Lang.t("Back", "ফিরে যান"), 0);
      dlBack.setVisibility(View.GONE);
@@ -5605,7 +5616,13 @@ jobs:
      body.setOrientation(LinearLayout.VERTICAL);
      body.setPadding(dp(16), dp(8), dp(16), dp(24));
      sv.addView(body, new FrameLayout.LayoutParams(MATCH, WRAP));
-     root.addView(sv, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+     android.widget.FrameLayout area = new android.widget.FrameLayout(this);
+     area.addView(sv, new android.widget.FrameLayout.LayoutParams(MATCH, MATCH));
+     trashBar = new LinearLayout(this);
+     trashBar.setPadding(dp(16), dp(8), dp(16), dp(14));
+     trashBar.setVisibility(View.GONE);
+     area.addView(trashBar, new android.widget.FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM));
+     root.addView(area, new LinearLayout.LayoutParams(MATCH, 0, 1f));
      dlBar = new LinearLayout(this);
      dlBar.setGravity(Gravity.CENTER);
      dlBar.setPadding(dp(16), dp(10), dp(16), dp(12));
@@ -5636,6 +5653,8 @@ jobs:
      // =====================================================================
 
      private void showMenu() {
+     trashBar.setVisibility(View.GONE);
+     body.setPadding(dp(16), dp(8), dp(16), dp(24));
      inTrash = false;
      inLang = false;
      inDl = false;
@@ -5764,6 +5783,8 @@ jobs:
 
      /** বিভাগ → নেস্টেড বিভাগ → ফোল্ডার → বই: প্রতিটি ধাপে শুধু সেই জায়গার জিনিস দেখায়, আর নিচে সবসময় Download বার থাকে। */
      private void showDownload(boolean fresh) {
+     trashBar.setVisibility(View.GONE);
+     body.setPadding(dp(16), dp(8), dp(16), dp(24));
      if (fresh) {
      Ui.fadeIn(body);
      }
@@ -6370,6 +6391,8 @@ jobs:
      // =====================================================================
 
      private void showLanguage() {
+     trashBar.setVisibility(View.GONE);
+     body.setPadding(dp(16), dp(8), dp(16), dp(24));
      Ui.fadeIn(body);
      inLang = true;
      inTrash = false;
@@ -6405,86 +6428,143 @@ jobs:
      // =====================================================================
      private void showTrash() {
      Ui.fadeIn(body);
+     trashSel.clear();
+     drawTrash();
+     }
+     
+     private void drawTrash() {
      inTrash = true;
      inLang = false;
      title.setText(Lang.t("Trash", "ট্র্যাশ"));
      body.removeAllViews();
-     ArrayList<Store.Book> list = store.trashList();
-     emptyAll.setVisibility(list.isEmpty() ? View.GONE : View.VISIBLE);
-
-     if (list.isEmpty()) {
+     trashBar.removeAllViews();
+     final ArrayList<Store.Book> list = store.trashList();
+     boolean empty = list.isEmpty();
+     emptyAll.setVisibility(empty ? View.GONE : View.VISIBLE);
+     trashBar.setVisibility(empty ? View.GONE : View.VISIBLE);
+     body.setPadding(dp(16), dp(8), dp(16), dp(empty ? 24 : 90));
+     if (empty) {
      TextView e = Palette.tv(this, Lang.t("Trash is empty.\nDeleted books are kept here.", "ট্র্যাশ খালি।\nমোছা বইগুলো এখানে জমা থাকে।"), 16, pal.sub, false);
      e.setGravity(Gravity.CENTER);
      e.setPadding(dp(24), dp(56), dp(24), dp(24));
      body.addView(e, new LinearLayout.LayoutParams(MATCH, WRAP));
      return;
      }
-
+     emptyAll.setText(trashSel.size() == list.size() ? Lang.t("Deselect All", "সব বাদ দিন") : Lang.t("Select All", "সব বাছুন"));
      TextView info = Palette.tv(this, Lang.t(Palette.bn(list.size()) + (list.size() == 1 ? " book" : " books") + " • total " + sizeText(store.trashBytes()),
      Palette.bn(list.size()) + " টি বই • মোট " + sizeText(store.trashBytes())),
      14, pal.muted, false);
      info.setPadding(dp(4), dp(4), dp(4), dp(12));
      body.addView(info);
-
+     for (int i = 0; i < list.size(); i++) {
+     body.addView(trashRow(list.get(i), i + 1));
+     }
+     
+     final ArrayList<Store.Book> chosen = new ArrayList<Store.Book>();
      for (Store.Book b : list) {
-     body.addView(trashRow(b));
+     if (trashSel.contains(b.id)) {
+     chosen.add(b);
      }
      }
-
-     /** ট্র্যাশের একটি বই: নাম, বিভাগ ও আকার, নিচে দুটি বোতাম। */
-     private View trashRow(final Store.Book b) {
-     LinearLayout card = new LinearLayout(this);
-     card.setOrientation(LinearLayout.VERTICAL);
-     card.setPadding(dp(16), dp(14), dp(16), dp(14));
-     card.setBackground(pal.box(this, pal.card, pal.line, 14));
-
-     card.addView(Palette.tv(this, b.title, 16, pal.title, true));
-
-     String sub = (b.catName == null || b.catName.isEmpty() ? "" : b.catName + " • ")
-     + sizeText(new java.io.File(b.file).length());
-     TextView s = Palette.tv(this, sub, 13, pal.sub, false);
-     s.setPadding(0, dp(4), 0, dp(12));
-     card.addView(s);
-
-     LinearLayout btns = new LinearLayout(this);
-     TextView back = Ui.button(this, pal, Lang.t("Restore", "ফিরিয়ে আনুন"), 1);
-     back.setOnClickListener(v -> Ui.slideOut(card, () -> {
+     View restore = pill(IconView.HISTORY, Lang.t("Restore", "ফিরিয়ে আনুন"), false, !chosen.isEmpty());
+     restore.setOnClickListener(v -> {
+     if (chosen.isEmpty()) {
+     return;
+     }
+     for (Store.Book b : chosen) {
      store.restore(b);
+     }
      showTrash();
-     Ui.toast(this, pal, Lang.t("Book restored", "বইটি ফিরিয়ে আনা হয়েছে"));
-     }));
-     TextView del = Ui.button(this, pal, Lang.t("Delete forever", "চিরতরে মুছুন"), 2);
-     del.setOnClickListener(v -> Ui.confirm(this, pal, IconView.BOOK, Lang.t("Delete forever?", "চিরতরে মুছবেন?"),
-     Lang.t("“" + b.title + "” and its drawings will be deleted. You can undo for a few seconds.",
-     "“" + b.title + "” ও এর সব দাগ মুছে যাবে। কয়েক সেকেন্ডের মধ্যে Undo করা যাবে।"),
-     Lang.t("Delete forever", "চিরতরে মুছুন"), Lang.t("Cancel", "থাক"), true, () -> {
-     Ui.slideOut(card, () -> {
-     final ArrayList<Store.Book> gone = new ArrayList<Store.Book>();
-     gone.add(b);
-     store.hide(gone);
+     Ui.toast(this, pal, Lang.t("Restored", "ফিরিয়ে আনা হয়েছে"));
+     });
+     View delete = pill(IconView.TRASHX, Lang.t("Delete", "মুছুন"), true, !chosen.isEmpty());
+     delete.setOnClickListener(v -> {
+     if (chosen.isEmpty()) {
+     return;
+     }
+     Ui.confirm(this, pal, IconView.TRASH, Lang.t("Delete forever?", "চিরতরে মুছবেন?"),
+     Lang.t(Palette.bn(chosen.size()) + " selected will be deleted with drawings. You can undo for a few seconds.",
+     "বাছা " + Palette.bn(chosen.size()) + " টি বই দাগসহ মুছে যাবে। কয়েক সেকেন্ডের মধ্যে Undo করা যাবে।"),
+     Lang.t("Delete", "মুছুন"), Lang.t("Cancel", "থাক"), true, () -> {
+     store.hide(chosen);
      showTrash();
      Ui.undoToast(this, pal, Lang.t("Deleted forever", "চিরতরে মুছে ফেলা হয়েছে"), () -> {
-     store.unhide(gone);
+     store.unhide(chosen);
      if (inTrash) {
      showTrash();
      }
-     }, () -> store.purge(gone));
+     }, () -> store.purge(chosen));
      });
-     }));
-     LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, WRAP, 1f);
-     l1.rightMargin = dp(6);
-     LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(0, WRAP, 1f);
-     l2.leftMargin = dp(6);
-     btns.addView(back, l1);
-     btns.addView(del, l2);
-     card.addView(btns, new LinearLayout.LayoutParams(MATCH, WRAP));
-
+     });
+     LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, dp(48), 1f);
+     l1.rightMargin = dp(8);
+     LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(0, dp(48), 1f);
+     l2.leftMargin = dp(8);
+     trashBar.addView(restore, l1);
+     trashBar.addView(delete, l2);
+     }
+     
+     /** গোল বর্ডারের বোতাম: আইকন + লেখা। */
+     private View pill(int icon, String text, boolean filled, boolean active) {
+     LinearLayout p = new LinearLayout(this);
+     p.setGravity(Gravity.CENTER);
+     p.setBackground(pal.box(this, filled ? pal.line : pal.bg, filled ? 0 : pal.line, 24));
+     int color = active ? pal.title : pal.muted;
+     p.addView(new IconView(this, icon, color), new LinearLayout.LayoutParams(dp(22), dp(22)));
+     TextView t = Palette.tv(this, text, 16, color, true);
+     t.setPadding(dp(10), 0, 0, 0);
+     p.addView(t);
+     return p;
+     }
+     
+     /** ট্র্যাশের একটি বই: ক্রমিক, নাম, বিভাগ ও আকার, ডানে বাছাইয়ের গোল। */
+     private View trashRow(final Store.Book b, int no) {
+     LinearLayout row = new LinearLayout(this);
+     row.setGravity(Gravity.CENTER_VERTICAL);
+     row.setPadding(dp(14), dp(12), dp(14), dp(12));
+     row.setBackground(pal.box(this, pal.card, pal.line, 14));
+     row.addView(Palette.tv(this, Palette.bn(no) + ".", 15, pal.sub, false));
+     
+     LinearLayout texts = new LinearLayout(this);
+     texts.setOrientation(LinearLayout.VERTICAL);
+     texts.setPadding(dp(10), 0, dp(10), 0);
+     texts.addView(Palette.tv(this, b.title, 16, pal.title, true));
+     String where = b.catName == null ? "" : b.catName;
+     if (store.cat(b.cat) != null) {
+     where = store.fullName(store.cat(b.cat));
+     }
+     if (store.folder(b.folder) != null) {
+     for (Store.Folder f : store.folderPath(b.folder)) {
+     where += " › " + f.name;
+     }
+     }
+     String size = sizeText(new java.io.File(b.file).length());
+     texts.addView(Palette.tv(this, where.isEmpty() ? size : where + " • " + size, 13, pal.sub, false));
+     row.addView(texts, new LinearLayout.LayoutParams(0, WRAP, 1f));
+     
+     boolean on = trashSel.contains(b.id);
+     android.widget.FrameLayout mark = new android.widget.FrameLayout(this);
+     android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+     g.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+     g.setColor(on ? pal.text : 0);
+     g.setStroke(dp(2), on ? pal.text : pal.muted);
+     mark.setBackground(g);
+     if (on) {
+     mark.addView(new IconView(this, IconView.CHECK, pal.bg));
+     }
+     row.addView(mark, new LinearLayout.LayoutParams(dp(20), dp(20)));
+     row.setOnClickListener(v -> {
+     if (!trashSel.remove(b.id)) {
+     trashSel.add(b.id);
+     }
+     drawTrash();
+     });
      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
      lp.bottomMargin = dp(10);
-     card.setLayoutParams(lp);
-     return card;
+     row.setLayoutParams(lp);
+     return row;
      }
-
+     
      /** বাইট -> বাংলা সংখ্যায় "কেবি / এমবি"। */
      private static String sizeText(long bytes) {
      if (bytes < 1024L * 1024L) {
@@ -7621,7 +7701,7 @@ jobs:
      t.addView(u, new LinearLayout.LayoutParams(WRAP, WRAP));
      FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(WRAP, WRAP,
      Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-     lp.bottomMargin = dp(a, 48);
+     lp.bottomMargin = dp(a, 96);
      host.addView(t, lp);
      fadeIn(t);
      final boolean[] over = {false};
@@ -7673,7 +7753,7 @@ jobs:
 
      FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(WRAP, WRAP,
      Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-     lp.bottomMargin = dp(a, 48);
+     lp.bottomMargin = dp(a, 96);
      lp.leftMargin = dp(a, 24);
      lp.rightMargin = dp(a, 24);
      host.addView(t, lp);
