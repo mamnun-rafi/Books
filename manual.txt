@@ -1,0 +1,54 @@
+#Manual|ম্যানুয়াল
+=Getting Started|শুরু করা
+Allow the permissions.|অনুমতিগুলো দিন।
+＋ → New Category, then ＋ → Add Books (PDF, many at once).|＋ → নতুন বিভাগ, তারপর ＋ → বই যোগ করুন (PDF, একসাথে অনেকগুলো)।
+=Home Icons|হোমের আইকন
+＋: new category, add books, download (coming soon).|＋: নতুন বিভাগ, বই যোগ, ডাউনলোড (শীঘ্রই আসছে)।
+Folder: tap to open. Back arrow: one step up.|ফোল্ডার: চাপলে খোলে। পেছনের তীর: এক ধাপ ওপরে।
+=Hidden Actions|লুকানো কাজ
+Double-tap “Book Shelf”: Settings.|“Book Shelf” লেখায় দুইবার চাপ: Settings।
+Hold “New Category”: nested category or folder.|“নতুন বিভাগ” চেপে ধরা: নেস্টেড বিভাগ বা ফোল্ডার।
+Hold a category or folder: rename, delete.|বিভাগ বা ফোল্ডার চেপে ধরা: নাম বদল, মোছা।
+Hold a book: rename, move, delete.|বই চেপে ধরা: নাম বদল, সরানো, মোছা।
+Swipe the list: next or previous category.|তালিকা বাঁয়ে-ডানে টানা: পরের বা আগের বিভাগ।
+Hold “Edit” in Settings: sort by letter or number.|Settings-এ “এডিট” চেপে ধরা: অক্ষর বা সংখ্যায় সাজানো।
+Hold “Select All” in Export: books only.|Export-এ “সব বাছুন” চেপে ধরা: শুধু বই।
+Hold a Google account: remove it.|গুগল অ্যাকাউন্ট চেপে ধরা: তালিকা থেকে সরানো।
+=Settings|সেটিংস
+Dark Theme and Language (English or Bangla).|গাঢ় থিম ও ভাষা (English বা বাংলা)।
+Edit: hold and drag to arrange; Select, Select All, Cancel All, move or delete.|এডিট: চেপে টেনে সাজান; সিলেক্ট, সব সিলেক্ট, সব বাতিল, সরান বা মুছুন।
+Trash: select, then Restore or Delete.|ট্র্যাশ: বেছে ফিরিয়ে আনুন বা মুছুন।
+Update: tap, agree, Install, then Open. First time allow “Install unknown apps”.|আপডেট: চাপুন, সম্মতি দিন, Install, তারপর Open। প্রথমবার “Install unknown apps” অনুমতি দিন।
+=Import / Export|ইমপোর্ট / এক্সপোর্ট
+Mark books with the round sign; a category or folder sign marks all inside.|গোল চিহ্নে বই বাছুন; বিভাগ বা ফোল্ডারের চিহ্নে ভেতরের সব।
+To Phone: saves to Downloads. To Others: shares.|ফোনে: Downloads-এ রাখে। অন্যদের কাছে: শেয়ার করে।
+Drive: pick a saved account or Other, then import or export.|Drive: সেভ করা বা অন্য অ্যাকাউন্ট বেছে আনুন বা পাঠান।
+=Reading Tools|পড়ার টুল
+Tap the page number to jump. Drag the right-side handle to scroll fast.|পৃষ্ঠা নম্বর চেপে যেকোনো পাতায় যান। ডান পাশের হাতল টেনে দ্রুত স্ক্রল।
+Two fingers zoom and move. Double-tap zooms with Hand.|দুই আঙুলে জুম ও সরানো। Hand টুলে দুইবার চাপে জুম।
+Pencil icon opens: Hand, Pen, Highlight, Select, Text, Star.|পেনসিল আইকনে: হাত, কলম, হাইলাইট, সিলেক্ট, লেখা, তারা।
+Shapes: Line, Arrow, Box, Circle. Choose colour and size.|আকৃতি: রেখা, তীর, বক্স, বৃত্ত। রং ও মাপ বাছুন।
+Eraser rubs out only the part you touch. Undo and Redo.|ইরেজার শুধু ছোঁয়া অংশ মোছে। ফেরান ও পুনরায়।
+Delete removes selected drawings.|মুছুন: বাছা দাগ মোছে।
+#Warnings|সতর্কতা
+=Be Careful|সাবধান
+Uninstalling the app deletes its books and drawings. Export first.|অ্যাপ আনইনস্টল করলে বই ও দাগ মুছে যায়। আগে এক্সপোর্ট করুন।
+Deleting a category or folder sends all its books to Trash.|বিভাগ বা ফোল্ডার মুছলে সব বই ট্র্যাশে যায়।
+Delete in Trash is permanent; Undo lasts only a few seconds.|ট্র্যাশ থেকে মোছা চিরতরে; Undo থাকে মাত্র কয়েক সেকেন্ড।
+Holding Delete in the tool panel clears the whole page.|টুল প্যানেলে মুছুন চেপে ধরলে পুরো পৃষ্ঠার দাগ মোছে।
+Drive import needs a folder named “Books”.|Drive থেকে আনতে “Books” নামের ফোল্ডার লাগে।
+#Privacy|প্রাইভেসি
+=Your Data|আপনার তথ্য
+Books and drawings are stored inside the app on your phone.|বই ও দাগ ফোনে অ্যাপের ভেতরে থাকে।
+No ads, no tracking, no server of our own.|বিজ্ঞাপন, ট্র্যাকিং বা নিজস্ব সার্ভার নেই।
+Saved Google account emails stay on your phone.|সেভ করা গুগল ইমেইল ফোনেই থাকে।
+=Internet and Permissions|ইন্টারনেট ও অনুমতি
+GitHub: update check when Settings opens, and download.|GitHub: Settings খুললে আপডেট খোঁজা ও নামানো।
+Google Drive: only when you use it. Access covers your whole Drive; the app uses it for books.|Google Drive: শুধু ব্যবহার করলে। অনুমতি পুরো Drive-এর; অ্যাপ বইয়ের কাজে ব্যবহার করে।
+Storage: saving exports. Install: app updates.|Storage: এক্সপোর্ট সেভ। Install: অ্যাপ আপডেট।
+#Terms|শর্তাবলি
+=Terms of Use|ব্যবহারের শর্ত
+Add and share only books you have the right to use.|যে বই ব্যবহারের অধিকার আছে শুধু তা-ই যোগ ও শেয়ার করুন।
+This is a beta app, provided as it is; errors may happen.|এটি বেটা অ্যাপ, যেমন আছে তেমনই দেওয়া; ভুল হতে পারে।
+Keep your own backup of important books.|জরুরি বইয়ের নিজের ব্যাকআপ রাখুন।
+Using the app means you accept these terms.|অ্যাপ ব্যবহার মানে এই শর্তে সম্মতি।
