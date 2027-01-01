@@ -5744,7 +5744,7 @@ jobs:
      /** বিভাগ → নেস্টেড বিভাগ → ফোল্ডার → বই: প্রতিটি ধাপে শুধু সেই জায়গার জিনিস দেখায়, আর নিচে সবসময় Download বার থাকে। */
      private void showDownload(boolean fresh) {
      if (fresh) {
-     Ui.fadeIn(listBox);
+     Ui.fadeIn(body);
      }
      inDl = true;
      inTrash = false;
@@ -6349,7 +6349,7 @@ jobs:
      // =====================================================================
 
      private void showLanguage() {
-     Ui.fadeIn(listBox);
+     Ui.fadeIn(body);
      inLang = true;
      inTrash = false;
      title.setText(Lang.t("Language", "ভাষা"));
@@ -6383,7 +6383,7 @@ jobs:
      // ৪) ট্র্যাশ
      // =====================================================================
      private void showTrash() {
-     Ui.fadeIn(listBox);
+     Ui.fadeIn(body);
      inTrash = true;
      inLang = false;
      title.setText(Lang.t("Trash", "ট্র্যাশ"));
