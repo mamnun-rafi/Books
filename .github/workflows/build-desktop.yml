@@ -721,24 +721,6 @@ jobs:
           const { PageSizes } = require('./pagesizes');
           const { DriveService } = require('./drive');
 
-          // ---- TEST MODE (Winlator / Wine) ------------------------------------------------------------
-          // Only active when the build writes src/main/testmode.json = {"winlator":true} (see the workflow, TEST_WINLATOR).
-          // It switches off the GPU and the Chromium sandbox, which Electron cannot use inside Wine, and writes a log
-          // file (test-log.txt in the app data folder) so a failed start can be diagnosed. A normal build has none of this.
-          let TEST_MODE = false;
-          try { TEST_MODE = JSON.parse(fs.readFileSync(path.join(__dirname, 'testmode.json'), 'utf8')).winlator === true; } catch (_) { /* normal build */ }
-          if (TEST_MODE) {
-            app.disableHardwareAcceleration();
-            for (const f of ['no-sandbox', 'disable-gpu', 'disable-gpu-compositing', 'disable-software-rasterizer', 'disable-gpu-sandbox', 'in-process-gpu', 'disable-dev-shm-usage']) app.commandLine.appendSwitch(f);
-            const logTo = (m) => { try { fs.appendFileSync(path.join(app.getPath('userData'), 'test-log.txt'), new Date().toISOString() + ' ' + m + '\n'); } catch (_) { /* ignore */ } };
-            process.on('uncaughtException', (e) => logTo('uncaughtException: ' + (e && e.stack || e)));
-            process.on('unhandledRejection', (e) => logTo('unhandledRejection: ' + (e && e.stack || e)));
-            app.on('child-process-gone', (_e, d) => logTo('child-process-gone: ' + JSON.stringify(d)));
-            app.on('render-process-gone', (_e, _w, d) => logTo('render-process-gone: ' + JSON.stringify(d)));
-            app.whenReady().then(() => logTo('started in TEST MODE'));
-          }
-          // -----------------------------------------------------------------------------------------------
-
           let win = null;
           let settings = null;
           let store = null;
@@ -5908,13 +5890,6 @@ jobs:
           v6tO+y1/mRf31wCQEd76/fd97esfp+eyV3/08nef5cpu6cS5vxg8fP4PI6UbcaSaJtkAAAAASUVO
           RK5CYII=
           BSHELF_EOF
-      - name: Winlator test mode switch
-        env:
-          # পরীক্ষা শেষে শুধু এই লাইনে 'true' বদলে 'false' করে দিন — তাহলেই অ্যাপ স্বাভাবিক Windows সংস্করণ হয়ে যাবে
-          TEST_WINLATOR: 'true'
-        run: |
-          cd desktop
-          if [ "$TEST_WINLATOR" = "true" ]; then echo '{"winlator":true}' > src/main/testmode.json; fi
       - name: Write Google Drive config (from repository secrets)
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
