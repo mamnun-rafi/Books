@@ -6,7 +6,7 @@ name: Build Windows Desktop
 
 on:
   push:
-      paths:
+    paths:
       - '.github/workflows/build-desktop.yml'
       - 'manual.txt'
       - 'bookshelf-images.sh'
@@ -369,7 +369,7 @@ jobs:
 
           const has = (store, at, title) => !!at && store.books().some((b) => !b.trashed && b.cat === at.cat && (b.fo || '') === at.fo && b.title === title);
 
-          async function importFromDrive({ ask = async () => 'skip', store, api, picks, tmpRoot, signal, progress }) {
+          async function importFromDrive({ ask = async () => 'skip', store, api, picks, here, tmpRoot, signal, progress }) {
             const files = new Map(), infos = new Map();
             const infoOf = async (id) => {
               if (!id || !api.infoFiles) return null;
@@ -379,17 +379,24 @@ jobs:
               }
               return infos.get(id);
             };
-            const step = async (d) => {
-              const i = await infoOf(d.id), known = d.ord >= 0 && d.ord < 1e9;
-              return { name: i && i.name && !known ? i.name : d.name, folder: d.folder, ord: known || !i ? d.ord : i.ord };
+            // phone steps(): a folder that is an export root is not a category itself
+            const stepsOf = async (up) => {
+              let list = [];
+              for (const d of up) {
+                const i = await infoOf(d.id), known = d.ord >= 0 && d.ord < 1e9;
+                if (i && i.kind === 'root') { list = []; continue; }
+                list.push({ name: i && i.name && !known ? i.name : d.name, folder: !!d.folder || !!(i && i.kind === 'folder'), ord: known || !i ? d.ord : i.ord });
+              }
+              return list;
             };
+            // phone: when only files (no folder) are picked, they go into the open category or folder
+            const current = here && picks.every((n) => !n.dir) && store.cat(here.cat)
+              ? { cat: here.cat, fo: store.folders().some((f) => f.id === here.fo && f.cat === here.cat) ? here.fo : '' } : null;
             const collect = async (n, up) => {
               if (signal.aborted) return;
               if (!n.dir) {
                 const own = await infoOf(up.length && up[up.length - 1].id), known = own && own.titles[n.name] !== undefined;
-                const path0 = [];
-                for (const d of up) path0.push(await step(d));
-                files.set(n.id, { id: n.id, size: n.size, title: known ? own.titles[n.name] : titleOf(n.name), ord: n.ord >= 0 && n.ord < 1e9 ? n.ord : known ? own.ords[n.name] : -1, up: path0 });
+                files.set(n.id, { id: n.id, size: n.size, title: known ? own.titles[n.name] : titleOf(n.name), ord: ordOf(n), up: await stepsOf(up) });
                 return;
               }
               const next = up.concat({ id: n.id, name: n.name, folder: n.folder, ord: n.ord });
@@ -406,7 +413,7 @@ jobs:
                 const title = f.title;
                 const n = i++, send = (percent) => progress({ i: n, total: files.size, name: title, percent });
                 send(0);
-                const at = place(store, f.up, false);
+                const at = current || place(store, f.up, false);
                 const old = has(store, at, title) && store.books().find((b) => !b.trashed && b.cat === at.cat && (b.fo || '') === at.fo && b.title === title);
                 const choice = old ? await ask(title) : 'add';
                 if (choice === 'skip') { skip++; continue; }
@@ -418,10 +425,10 @@ jobs:
               const fresh = new Map();
               for (const { f, title, out, old } of got) {
                 try {
-                  const at = place(store, f.up, true, fresh);
+                  const at = current || place(store, f.up, true, fresh);
                   const b = await store.addBook(out, at.cat);
                   store.rename(b.id, title);
-                  store.moveBook(b.id, at.cat, at.fo, old ? old.o : ordOf(f));
+                  store.moveBook(b.id, at.cat, at.fo, old ? old.o : current ? -1 : ordOf(f));
                   if (old) store.trash(old.id);
                   added.push({ id: b.id, title });
                 } catch (e) { failed++; error = e.message; }
@@ -1109,6 +1116,23 @@ jobs:
             if (fs.statSync(out).size !== en.size) throw new Error('incomplete copy');
           }
 
+          /** inner folders whose kind is not written in an info file (outer ones first) */
+          function toAsk(f) {
+            const all = new Map();
+            for (const p of f.pdfs) {
+              for (let i = 1; i <= p.dirs.length; i++) {
+                const key = p.dirs.slice(0, i).join('/'), own = f.infos.get(key), up = f.infos.get(p.dirs.slice(0, i - 1).join('/'));
+                if (!(own && own.kind) && !(up && up.kind === 'root')) all.set(key, p.dirs.slice(0, i));
+              }
+            }
+            return [...all.values()].sort((x, y) => {
+              for (let i = 0; i < Math.min(x.length, y.length); i++) {
+                if (x[i] !== y[i]) return x[i].localeCompare(y[i], undefined, { numeric: true, sensitivity: 'base' }) || (x[i] < y[i] ? -1 : 1);
+              }
+              return x.length - y.length;
+            });
+          }
+
           function scan(src, zip) {
             const f = { src, zip, picked: path.basename(src).replace(/\.zip$/i, ''), pdfs: [], infos: new Map(), other: false };
             if (zip) {
@@ -1141,27 +1165,63 @@ jobs:
               };
               walk(src, []);
             }
-            f.needsChoice = f.pdfs.some((p) => p.dirs.some((_, i) => !f.infos.has(p.dirs.slice(0, i + 1).join('/'))));
+            f.ask = toAsk(f);
             return f;
           }
 
-          function stepsFor(f, dirs, sub, loose) {
+          function stepsFor(f, dirs, chosen, loose) {
             let steps = [], inFolder = false;
             for (let i = 0; i <= dirs.length; i++) {
-              const disk = i === 0 ? f.picked : dirs[i - 1], info = f.infos.get(dirs.slice(0, i).join('/'));
+              const disk = i === 0 ? f.picked : dirs[i - 1], key = dirs.slice(0, i).join('/');
+              if (i > 0 && Object.prototype.hasOwnProperty.call(chosen, key)) {   // the place the user picked
+                steps = chosen[key].slice(); inFolder = steps[steps.length - 1].folder; continue;
+              }
+              const info = f.infos.get(key);
               if (info && info.kind === 'root') { steps = []; inFolder = false; continue; }
-              const folder = !steps.length ? false : inFolder ? true : info && info.kind ? info.kind === 'folder' : sub;
+              const folder = !steps.length ? false : inFolder ? true : !!info && info.kind === 'folder';
               inFolder = folder;
               steps.push({ name: (info && info.name) || disk, folder, ord: info ? info.ord : -1 });
             }
             return steps.length ? steps : [{ name: loose, folder: false, ord: -1 }];
           }
 
+          /** "Put it where?": the main category of this import with everything inside it (the whole tree for a library export) */
+          function places(f, store, chosen) {
+            const root = { name: '', folder: false, steps: [], kids: [] };
+            const add = (steps) => {
+              let at = root;
+              steps.forEach((s, i) => {
+                let next = at.kids.find((k) => k.folder === s.folder && k.name === s.name);
+                if (!next) at.kids.push(next = { name: s.name, folder: s.folder, steps: steps.slice(0, i + 1), kids: [] });
+                at = next;
+              });
+            };
+            const folderTree = (cat, parent, up) => {
+              for (const d of store.folders().filter((x) => x.cat === cat && (x.parent || '') === parent)) {
+                const steps = up.concat({ name: d.name, folder: true, ord: -1 });
+                add(steps); folderTree(cat, d.id, steps);
+              }
+            };
+            const catTree = (parent, up) => {
+              for (const c of store.children(parent)) {
+                const steps = up.concat({ name: c.name, folder: false, ord: -1 });
+                add(steps); folderTree(c.id, '', steps); catTree(c.id, steps);
+              }
+            };
+            catTree('', []);
+            const top = f.infos.get(''), isRoot = !!top && top.kind === 'root';
+            const main = isRoot ? null : stepsFor(f, [], chosen, '');
+            if (main) add(main);
+            Object.values(chosen).forEach(add);
+            const node = (main && root.kids.find((k) => !k.folder && k.name === main[0].name)) || root;
+            return { node, infos: Object.fromEntries([...f.infos].map(([k, v]) => [k, { name: v.name, ord: v.ord }])) };
+          }
+
           /** Copy everything out first, then change the library, so Cancel leaves it unchanged. */
-          async function run(f, { store, sub, loose, ask, step, stopped, tmpRoot }) {
+          async function run(f, { store, chosen = {}, loose, ask, step, stopped, tmpRoot }) {
             const list = f.pdfs.map((p) => {
               const info = f.infos.get(p.dirs.join('/')), known = info && info.titles[p.name] !== undefined;
-              return { p, up: stepsFor(f, p.dirs, sub, loose), title: known ? info.titles[p.name] : p.name.slice(0, -4).trim(), ord: known ? info.ords[p.name] : -1 };
+              return { p, up: stepsFor(f, p.dirs, chosen, loose), title: known ? info.titles[p.name] : p.name.slice(0, -4).trim(), ord: known ? info.ords[p.name] : -1 };
             });
             const key = (x) => x.p.dirs.concat(x.p.name).join('/');
             list.sort((a, b) => a.ord - b.ord || key(a).localeCompare(key(b), undefined, { numeric: true, sensitivity: 'base' }));
@@ -1195,6 +1255,12 @@ jobs:
                   if (x.p.full) used.push(x.p.full);
                 } catch (e) { failed++; error = e.message; }
               }
+              // every picked category/folder is made, even if all its books went elsewhere
+              if (Object.keys(chosen).length) {
+                const top = f.infos.get('');
+                if (!top || top.kind !== 'root') place(store, stepsFor(f, [], chosen, loose), true, fresh);
+                for (const steps of Object.values(chosen)) place(store, steps, true, fresh);
+              }
               for (const parent of new Set([...fresh.keys()].map((id) => store.cat(id).parent))) {
                 const now = store.children(parent), rank = (c) => (fresh.has(c.id) ? fresh.get(c.id) : now.indexOf(c));
                 store.setOrder(now.slice().sort((a, b) => rank(a) - rank(b)).map((c) => c.id));
@@ -1204,7 +1270,7 @@ jobs:
             } finally { fs.rmSync(dir, { recursive: true, force: true }); }
           }
 
-          module.exports = { scan, run, parse, isInfo };
+          module.exports = { scan, run, places, parse, isInfo };
           BSHELF_EOF
           cat > src/main/main.js <<'BSHELF_EOF'
           'use strict';
@@ -1213,18 +1279,20 @@ jobs:
           const fs = require('fs');
           const { Store } = require('./store');
           const { LocalSettings } = require('./settings');
-          const { PageSizes } = require('./pagesizes');
+          const { PageSizes, PageImages } = require('./pagesizes');
           const { DriveService } = require('./drive');
           const { importFromDrive } = require('./driveimport');
           const { writeZip, zipName } = require('./exporter');
           const folders = require('./folderimport');
           let found = null, dupAll = null, dupDone = null;
           let stopExport = false;
+          let stopAdd = false, pendingSwaps = [], pendingOriginals = [], adding = 0, trimTimer = null;
 
           let win = null;
           let settings = null;
           let store = null;
           let sizes = null;
+          let pages = null;
           let drive = null;
 
           /** Open the library folder (creates it if missing). Returns false if it cannot be used. */
@@ -1233,8 +1301,20 @@ jobs:
               fs.mkdirSync(folder, { recursive: true });
               fs.accessSync(folder, fs.constants.W_OK);
               store = new Store(folder, () => settings.get().lang === 'bn');
+              for (const id of store.rollbackJob()) sizes.remove(id);   // last run closed in the middle of adding
               return true;
             } catch (e) { store = null; return false; }
+          }
+
+          /** minimised and idle: give the memory back to Windows (it is reloaded when the window is opened again) */
+          function trimLater() {
+            clearTimeout(trimTimer);
+            trimTimer = setTimeout(() => {
+              if (adding || !win || win.isDestroyed() || !win.isMinimized()) return;
+              const helper = app.isPackaged ? path.join(process.resourcesPath, 'ShareHelper.exe') : path.join(__dirname, '../../build/ShareHelper.exe');
+              const p = require('child_process').spawn(helper, ['--trim', ...app.getAppMetrics().map((m) => String(m.pid))], { stdio: 'ignore' });
+              p.on('error', () => {});
+            }, 3000);
           }
 
           function createWindow() {
@@ -1246,8 +1326,15 @@ jobs:
               title: 'Book Shelf',
               ...(require('fs').existsSync(path.join(__dirname, '..', '..', 'build', 'icon.png')) ? { icon: path.join(__dirname, '..', '..', 'build', 'icon.png') } : {}),   // dev run only; the installed .exe has its own icon
               autoHideMenuBar: true,
-              webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false },
+              show: true,    // appears at once, in the theme colour
+              webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false, spellcheck: false },
             });
+            const w = win, reveal = () => { if (!w.isDestroyed() && !w.isVisible()) w.show(); };
+            w.once('ready-to-show', reveal);
+            setTimeout(reveal, 4000);   // never stay hidden
+            win.on('close', (e) => { if (adding) { e.preventDefault(); win.minimize(); } });   // adding books goes on
+            win.on('minimize', trimLater);
+            win.on('restore', () => clearTimeout(trimTimer));
             win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
           }
 
@@ -1257,6 +1344,9 @@ jobs:
             Menu.setApplicationMenu(null);
             settings = new LocalSettings(app.getPath('userData'));
             sizes = new PageSizes(path.join(app.getPath('userData'), 'pagesizes'));
+            pages = new PageImages(path.join(app.getPath('userData'), 'pages'));
+            const dropSize = sizes.remove.bind(sizes);
+            sizes.remove = (id) => { dropSize(id); pages.remove(id); };   // deleted forever: its pictures go too
             drive = new DriveService({
               userData: app.getPath('userData'), signInOnly: true, settings, getStore: () => store, safeStorage,
               openUrl: (url) => shell.openExternal(url),
@@ -1307,11 +1397,11 @@ jobs:
             });
             let job = null;
             ipcMain.handle('drive:cancel', () => { if (job) job.abort(); });
-            ipcMain.handle('drive:import', async (e, picks) => {
+            ipcMain.handle('drive:import', async (e, picks, here) => {
               const ctl = job = new AbortController();
-              const r = await importFromDrive({ ask: (dupAll = null, askDup(e.sender)), store: need(), api: drive.api, picks, tmpRoot: app.getPath('temp'), signal: ctl.signal,
+              pendingSwaps = []; pendingOriginals = []; need().beginJob();
+              const r = await importFromDrive({ ask: (dupAll = null, askDup(e.sender)), store: need(), api: drive.api, picks, here, tmpRoot: app.getPath('temp'), signal: ctl.signal,
                 progress: (p) => e.sender.send('drive:progress', p) });
-              if (r.added && r.added.length) drive.touch();
               return r;
             });
             ipcMain.handle('drive:export', async (e, ids) => {
@@ -1463,21 +1553,20 @@ jobs:
               const src = r.filePaths[0], rel = path.relative(settings.get().folder, src);
               if (!rel.startsWith('..') && !path.isAbsolute(rel)) return { error: 'library' };
               try { found = folders.scan(src, zip); } catch (e) { return { error: e.message }; }
-              return { count: found.pdfs.length, needsChoice: found.needsChoice };
+              return { count: found.pdfs.length, ask: found.ask };
             });
-            ipcMain.handle('lib:runImport', async (e, sub, loose) => {
+            ipcMain.handle('lib:importPlaces', (_e, chosen) => folders.places(found, need(), chosen));
+            ipcMain.handle('lib:runImport', async (e, chosen, loose) => {
               stopExport = false; dupAll = null;
               let r;
               try {
-                r = await folders.run(found, { store: need(), sub, loose, ask: askDup(e.sender), stopped: () => stopExport, tmpRoot: app.getPath('temp'),
+                pendingSwaps = []; pendingOriginals = []; need().beginJob();
+                r = await folders.run(found, { store: need(), chosen, loose, ask: askDup(e.sender), stopped: () => stopExport, tmpRoot: app.getPath('temp'),
                   step: (i, total, name, percent) => e.sender.send('export:progress', { i, total, name, percent }) });
               } catch (err) { return { error: err.message }; }
               if (r.cancelled) return r;
-              // phone moves the originals into the app; on PC they go to the Recycle Bin
-              let kept = 0;
-              for (const file of r.used) { try { await shell.trashItem(file); } catch (_) { kept++; } }
-              if (r.added.length) drive.touch();
-              return Object.assign(r, { kept });
+              pendingOriginals = r.used;   // phone moves them into the app; on PC: Recycle Bin, at lib:addFinish
+              return r;
             });
             ipcMain.handle('lib:otherName', () => need().otherName());
 
@@ -1486,19 +1575,61 @@ jobs:
               const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'PDF', extensions: ['pdf'] }] });
               return r.canceled ? [] : r.filePaths;
             });
-            ipcMain.handle('lib:addBooks', async (e, files, catId) => {
-              const s = need(); const added = []; let failed = 0;
-              for (let i = 0; i < files.length; i++) {
+            ipcMain.handle('lib:addBooks', async (e, files, catId, fo = '') => {
+              const s = need(); let added = [], failed = 0, skip = 0;
+              const ask = askDup(e.sender), swaps = [];
+              dupAll = null; stopAdd = false; pendingSwaps = []; pendingOriginals = [];
+                s.beginJob();
+              for (let i = 0; i < files.length && !stopAdd; i++) {
                 try {
+                  // phone startImport: same name already in this place (or earlier in this batch)?
+                  const title = path.basename(files[i]).replace(/\.pdf$/i, '').replace(/_/g, ' ').trim() || 'PDF';
+                  let same = added.find((x) => x.title === title);
+                  const inBatch = !!same;
+                  if (!same) same = s.books().find((b) => !b.trashed && b.cat === (catId || '') && (b.fo || '') === fo && b.title === title);
+                  const choice = same ? await ask(title) : 'replace';
+                  if (choice === 'skip') { skip++; continue; }
+                  if (choice === 'both') same = null;
                   const b = await s.addBook(files[i], catId, (p) => e.sender.send('lib:progress', { index: i, total: files.length, name: path.basename(files[i]), fraction: p }));
+                  if (fo) s.moveBook(b.id, catId, fo);
+                  if (inBatch && same) { added = added.filter((x) => x !== same); s.deleteForever(same.id); }
+                  else if (same) swaps.push([same, b]);
                   added.push(b);
                 } catch (_) { failed++; }
               }
-              if (added.length) drive.touch();
-              return { added, failed };
+              pendingSwaps = swaps;   // old books are replaced only after the whole job finishes (lib:addFinish)
+              return { added, failed, skip };
+            });
+
+            // phone pd.cancel: stop the job; on finish either keep the new books or remove every one of them
+            ipcMain.handle('lib:addCancel', () => { stopAdd = true; });
+            ipcMain.handle('lib:addFinish', async (_e, cancelled) => {
+              const s = need();
+              let kept = 0;
+              if (cancelled) { for (const id of s.rollbackJob()) sizes.remove(id); }
+              else {
+                for (const [old, b] of pendingSwaps) { s.moveBook(b.id, b.cat, b.fo, old.o); s.trash(old.id); }
+                s.commitJob();
+                // originals are removed only now, when the books are safely in the app
+                for (const file of pendingOriginals) { try { await shell.trashItem(file); } catch (_) { kept++; } }
+                drive.touch();
+              }
+              pendingSwaps = []; pendingOriginals = [];
+              return { kept };
+            });
+            // while books are being added the app keeps working when minimised or closed
+            ipcMain.handle('app:adding', (_e, on) => {
+              adding = Math.max(0, adding + (on ? 1 : -1));
+              if (win && !win.isDestroyed()) win.webContents.setBackgroundThrottling(adding === 0);
+              if (!adding) trimLater();
             });
 
             // reader data
+            ipcMain.handle('pages:info', (_e, id) => pages.info(id, need().pdfPath(id)));
+            ipcMain.handle('pages:has', (_e, id, w, i) => pages.has(id, w, i));
+            ipcMain.handle('pages:read', (_e, id, w, i) => pages.read(id, w, i));
+            ipcMain.handle('pages:write', (_e, id, w, i, bytes) => (need().book(id) ? pages.write(id, w, i, bytes) : false));
+            ipcMain.handle('pages:done', (_e, id, w) => !!need().book(id) && pages.done(id, w, need().pdfPath(id)));
             ipcMain.handle('sizes:read', (_e, id) => sizes.read(id, need().pdfPath(id)));
             ipcMain.handle('sizes:write', (_e, id, ratios) => !!need().book(id) && sizes.write(id, need().pdfPath(id), ratios));
             ipcMain.handle('book:pdf', (_e, id) => { const b = need().pdfBuffer(id); return new Uint8Array(b.buffer, b.byteOffset, b.byteLength); });
@@ -1506,23 +1637,36 @@ jobs:
             ipcMain.handle('ann:write', (_e, id, ann) => { need().writeAnn(id, ann); drive.touch(); return true; });
 
             // update button: fetch the newer installer, then install it and restart
-            ipcMain.handle('app:update', async (e) => {
+            // phone Updater: check, download and install are separate steps
+            const updater = () => {
+              const u = require('electron-updater').autoUpdater;
+              u.autoDownload = false; u.autoInstallOnAppQuit = false;
+              return u;
+            };
+            let checking = null, stopUpdate = null;
+            const lookForUpdate = async () => {
               if (!app.isPackaged) return { state: 'latest' };
-              const { autoUpdater } = require('electron-updater');
-              autoUpdater.autoDownload = false; autoUpdater.autoInstallOnAppQuit = false;
+              const u = updater();
               let found = false;
               const yes = () => { found = true; };
+              u.on('update-available', yes);
+              try { await u.checkForUpdates(); return { state: found ? 'newer' : 'latest' }; }
+              catch (_) { return { state: 'error' }; }
+              finally { u.removeListener('update-available', yes); }
+            };
+            ipcMain.handle('app:version', () => app.getVersion());
+            ipcMain.handle('app:checkUpdate', () => checking || (checking = lookForUpdate().finally(() => { checking = null; })));
+            ipcMain.handle('app:downloadUpdate', async (e) => {
+              const { CancellationToken } = require('electron-updater');
+              const u = updater(), token = stopUpdate = new CancellationToken();
               const step = (p) => e.sender.send('update:progress', p.percent);
-              autoUpdater.on('update-available', yes); autoUpdater.on('download-progress', step);
-              try {
-                await autoUpdater.checkForUpdates();
-                if (!found) return { state: 'latest' };
-                await autoUpdater.downloadUpdate();
-                setTimeout(() => autoUpdater.quitAndInstall(true, true), 1500);
-                return { state: 'installing' };
-              } catch (err) { return { state: 'error', error: String(err.message || err).split('\n')[0] }; }
-              finally { autoUpdater.removeListener('update-available', yes); autoUpdater.removeListener('download-progress', step); }
+              u.on('download-progress', step);
+              try { await u.downloadUpdate(token); return { state: token.cancelled ? 'cancelled' : 'ready' }; }
+              catch (_) { return { state: token.cancelled ? 'cancelled' : 'error' }; }
+              finally { u.removeListener('download-progress', step); }
             });
+            ipcMain.handle('app:cancelUpdate', () => { if (stopUpdate) stopUpdate.cancel(); });
+            ipcMain.handle('app:installUpdate', () => updater().quitAndInstall(true, true));
             
             // Google Drive (all work happens here; the renderer only shows status/progress)
             ipcMain.handle('drive:status', () => drive.status());
@@ -1574,7 +1718,35 @@ jobs:
             }
             remove(id) { try { fs.unlinkSync(this.file(id)); } catch (_) { /* none */ } }
           }
-          module.exports = { PageSizes };
+          /** phone PageCache: a picture of every page, made when the book is added. LOCAL ONLY (userData/pages/<id>). */
+          class PageImages {
+            constructor(dir) { this.dir = dir; }
+            folder(id) { return path.join(this.dir, path.basename(String(id))); }
+            file(id, w, i) { return path.join(this.folder(id), (w | 0) + '_' + (i | 0) + '.jpg'); }
+            /** width of the finished set, or 0 */
+            info(id, pdfPath) {
+              try {
+                const c = JSON.parse(fs.readFileSync(path.join(this.folder(id), 'done.json'), 'utf8'));
+                return c.size === fs.statSync(pdfPath).size ? c.width | 0 : 0;
+              } catch (_) { return 0; }
+            }
+            has(id, w, i) { return fs.existsSync(this.file(id, w, i)); }
+            async read(id, w, i) { try { return await fs.promises.readFile(this.file(id, w, i)); } catch (_) { return null; } }
+            async write(id, w, i, bytes) {
+              const out = this.file(id, w, i);
+              try {
+                await fs.promises.mkdir(this.folder(id), { recursive: true });
+                await fs.promises.writeFile(out + '.tmp', bytes);
+                await fs.promises.rename(out + '.tmp', out);
+                return true;
+              } catch (_) { return false; }
+            }
+            done(id, w, pdfPath) {
+              try { writeFileSafe(path.join(this.folder(id), 'done.json'), JSON.stringify({ width: w | 0, size: fs.statSync(pdfPath).size })); return true; } catch (_) { return false; }
+            }
+            remove(id) { if (id) try { fs.rmSync(this.folder(id), { recursive: true, force: true }); } catch (_) { /* none */ } }
+          }
+          module.exports = { PageSizes, PageImages };
           BSHELF_EOF
           cat > src/main/preload.js <<'BSHELF_EOF'
           'use strict';
@@ -1583,7 +1755,8 @@ jobs:
 
           contextBridge.exposeInMainWorld('api', {
             settings: { get: () => ipcRenderer.sendSync('settings:get'), set: inv('settings:set') },
-            update: inv('app:update'),
+            pages: { info: inv('pages:info'), has: inv('pages:has'), read: inv('pages:read'), write: inv('pages:write'), done: inv('pages:done') },
+            version: inv('app:version'), checkUpdate: inv('app:checkUpdate'), downloadUpdate: inv('app:downloadUpdate'), cancelUpdate: inv('app:cancelUpdate'), installUpdate: inv('app:installUpdate'),
             onUpdateProgress: (cb) => { const h = (_e, p) => cb(p); ipcRenderer.on('update:progress', h); return () => ipcRenderer.removeListener('update:progress', h); },
             folder: { defaultPath: inv('folder:default'), choose: inv('folder:choose'), use: inv('folder:use') },
             lib: {
@@ -1592,7 +1765,7 @@ jobs:
             onDriveProgress: (fn) => { const h = (_e, p) => fn(p); ipcRenderer.on('drive:progress', h); return () => ipcRenderer.removeListener('drive:progress', h); }, setOrder: inv('lib:setOrder'), renameCat: inv('lib:renameCat'), addFolder: inv('lib:addFolder'), renameFolder: inv('lib:renameFolder'), removeFolder: inv('lib:removeFolder'), setLast: inv('lib:setLast'), trash: inv('lib:trash'),
               restore: inv('lib:restore'), deleteForever: inv('lib:deleteForever'), emptyTrash: inv('lib:emptyTrash'),
               otherName: inv('lib:otherName'), scanImport: inv('lib:scanImport'), runImport: inv('lib:runImport'), dupAnswer: inv('lib:dupAnswer'),
-              onDup: (fn) => ipcRenderer.on('import:dup', (_e, title) => fn(title)), pickPdfs: inv('lib:pickPdfs'), addBooks: inv('lib:addBooks'),
+              onDup: (fn) => ipcRenderer.on('import:dup', (_e, title) => fn(title)), pickPdfs: inv('lib:pickPdfs'), addBooks: inv('lib:addBooks'), addCancel: inv('lib:addCancel'), addFinish: inv('lib:addFinish'), adding: inv('app:adding'), importPlaces: inv('lib:importPlaces'),
               onProgress: (cb) => { const h = (_e, p) => cb(p); ipcRenderer.on('lib:progress', h); return () => ipcRenderer.removeListener('lib:progress', h); },
             },
             book: { pdf: inv('book:pdf') },
@@ -1800,6 +1973,26 @@ jobs:
             }
 
             otherName() { return this.bn() ? 'অন্যান্য' : 'Others'; }
+
+            // ---------- an adding job is all or nothing: the library as it was is kept on disk until the job finishes
+            jobFile() { return path.join(this.root, 'job.json'); }
+            beginJob() { writeFileSafe(this.jobFile(), JSON.stringify(this.data)); }
+            commitJob() { try { fs.unlinkSync(this.jobFile()); } catch (_) {} }
+            /** cancelled, failed or the app was closed: go back. Returns the ids of the removed books. */
+            rollbackJob() {
+              let old;
+              try { old = JSON.parse(fs.readFileSync(this.jobFile(), 'utf8')); } catch (_) { return []; }
+              const had = new Set(old.books.map((b) => b.id));
+              const gone = this.data.books.filter((b) => !had.has(b.id)).map((b) => b.id);
+              for (const id of gone) this.purgeFiles(id);
+              // a book copied only partly into books/ has no library entry yet
+              for (const f of fs.readdirSync(this.booksDir())) if (f.endsWith('.pdf') && !had.has(f.slice(0, -4))) { try { fs.unlinkSync(path.join(this.booksDir(), f)); } catch (_) {} }
+              this.data = Store.normalize(old);
+              this.save();
+              this.commitJob();
+              return gone;
+            }
+
 
             /** remove half-copied temp files */
             cleanup() {
@@ -2963,8 +3156,12 @@ jobs:
               P.eraser = tile(Icon.ERASER, Lang.t('Eraser', 'ইরেজার'), false); P.eraser.onclick = () => setTool(s, 'eraser');
               P.del = tile(Icon.TRASH, Lang.t('Delete', 'মুছুন'), true);
               P.del.title = Lang.t('Delete selected · right-click: clear this page', 'বাছা দাগ মুছুন · ডান-ক্লিক: পুরো পৃষ্ঠা মুছুন');
-              P.del.onclick = () => { if (!deletePicked(s)) Ui.toast(Lang.t('Select drawings with Select first. Right-click to clear the whole page.', 'আগে সিলেক্ট দিয়ে দাগ বেছে নিন। পুরো পৃষ্ঠা মুছতে ডান-ক্লিক করুন।'), Ui.INFO); };
-              P.del.oncontextmenu = (e) => { e.preventDefault(); askClearPage(s); };
+              let timer = 0, held = false;
+              const stop = () => clearTimeout(timer);
+              P.del.onpointerdown = (e) => { held = false; if (e.button === 0) timer = setTimeout(() => { held = true; askClearPage(s); }, 500); };
+              P.del.onpointerup = P.del.onpointerleave = P.del.onpointercancel = stop;
+              P.del.onclick = () => { stop(); if (held) return; if (!deletePicked(s)) Ui.toast(Lang.t('Select drawings with Select first. Right-click to clear the whole page.', 'আগে সিলেক্ট দিয়ে দাগ বেছে নিন। পুরো পৃষ্ঠা মুছতে ডান-ক্লিক করুন।'), Ui.INFO); };
+              P.del.oncontextmenu = (e) => { e.preventDefault(); stop(); askClearPage(s); };
               root.append(grid([P.undo, P.redo, P.eraser, P.del]), divider(), label(Lang.t('Tools', 'টুল')));
 
               const toolCells = TOOLS.map((id) => { const b = P.tools[id] = tile(TOOL_ICON[id], toolName(id), false); b.onclick = () => { setTool(s, id); if (id === 'hand') hidePanel(s); }; return b; });
@@ -3055,6 +3252,7 @@ jobs:
             // 2) load the library; no artificial minimum wait
             try { await Home.show(document.getElementById('app')); }
             finally { sk.remove(); }
+            Home.startNotices();
 
             function askFolder(def) {
               return new Promise((resolve) => {
@@ -3181,10 +3379,15 @@ jobs:
               t.style.color = on ? Palette.c.onAccent : Palette.c.title;
               t.style.background = on ? Palette.c.accent : Palette.c.card;
               t.style.borderColor = on || anc ? Palette.c.accent : Palette.c.line;
-              t.onclick = () => select(c.id);
-              t.oncontextmenu = (e) => { e.preventDefault(); catMenu(c); };   // phone: long-press
+              // phone: long-press -> menu (a right-click does the same); no hold menu while editing, where holding drags
+              let timer = 0, held = false;
+              const stop = () => clearTimeout(timer);
+              t.onclick = () => { stop(); if (!held) select(c.id); };
+              t.onpointerdown = (e) => { held = false; if (!editing && e.button === 0) timer = setTimeout(() => { held = true; catMenu(c); }, 500); };
+              t.onpointerup = t.onpointerleave = t.onpointercancel = stop;
+              t.oncontextmenu = (e) => { e.preventDefault(); stop(); catMenu(c); };
               t.draggable = true;
-              t.ondragstart = (e) => { dragChip = t; e.dataTransfer.setData('text/plain', c.id); };
+              t.ondragstart = (e) => { stop(); dragChip = t; e.dataTransfer.setData('text/plain', c.id); };
               t.ondragover = (e) => {
                 if (!dragChip || dragChip.parentNode !== t.parentNode) return;
                 e.preventDefault();
@@ -3367,7 +3570,19 @@ jobs:
               if (r.failed) m += ' ' + Lang.t(r.failed + ' failed.', Lang.num(r.failed) + ' টি হয়নি।');
               Ui.toast(m);
             }
-            async function moveWithUndo(list, catId, fo) {
+            /** phone's result message; a zero count is left out */
+            function tally(n, en, bn, skip, failed, error) {
+              const m = [];
+              if (n) m.push(Lang.t(n + en, Lang.num(n) + bn));
+              if (skip) m.push(Lang.t(skip + ' already there.', Lang.num(skip) + ' টি আগে থেকেই আছে।'));
+              if (failed) m.push(Lang.t(failed + ' failed.', Lang.num(failed) + ' টি হয়নি।'));
+              if (error) m.push(error);
+              return m.join(' ');
+            }
+            const addedText = (n, skip, failed, error) => tally(n, n === 1 ? ' book added.' : ' books added.', ' টি বই যোগ হয়েছে।', skip, failed, error);
+            async function moveWithUndo(picks, catId, fo) {
+              const list = picks.filter((b) => !(b.cat === catId && (b.fo || '') === (fo || '')));
+              if (!list.length) { Ui.toast(picks.length === 1 ? Lang.t('The book is already here', 'বইটি এখানেই আছে') : Lang.t('The books are already here', 'বইগুলো এখানেই আছে'), Ui.INFO); return; }
               const before = list.map((b) => ({ id: b.id, cat: b.cat, fo: b.fo, o: b.o }));
               for (const b of list) await window.api.lib.moveBook(b.id, catId, fo);
               await refresh(); renderBooks();
@@ -3424,7 +3639,8 @@ jobs:
             function chooseAccount(saved) {
               return new Promise((resolve) => {
                 const d = Ui.choose({ headIcon: Icon.GDRIVE, title: Lang.t('Google Account', 'গুগল অ্যাকাউন্ট'),
-                  items: saved.concat(Lang.t('Other Account', 'অন্যান্য')), icons: saved.map(() => -1).concat(Icon.PLUS),
+                  items: saved.concat(Lang.t('Other Account', 'অন্যান্য')), icons: saved.map(() => null).concat(Icon.PLUS),
+                  oneLine: saved.map((_, i) => i), noArrow: saved.length,
                   longIdx: saved.map((_, i) => i), onLong: (i) => resolve({ i, remove: true }), pick: (i) => resolve({ i }) });
                 const close = d.dismiss;
                 d.dismiss = () => { close(); setTimeout(() => resolve(null)); };
@@ -3501,8 +3717,11 @@ jobs:
                 if (!(await driveReady())) return false;
                 const r = await withDriveProgress(Lang.t('Exporting to Drive', 'ড্রাইভে এক্সপোর্ট হচ্ছে'), () => window.api.lib.driveExport(list.map((b) => b.id)));
                 if (r.cancelled) Ui.toast(r.left ? Lang.t('Cancelled, but some items could not be removed from Drive.', 'বাতিল হয়েছে, তবে কিছু জিনিস ড্রাইভ থেকে মোছা যায়নি।') : Lang.t('Cancelled.', 'বাতিল হয়েছে।'), Ui.INFO);
-                else if (r.failed) driveFail(r.error);
-                else { Ui.toast(Lang.t(r.ok + ' exported, ' + r.skip + ' already there.', Lang.num(r.ok) + ' টি এক্সপোর্ট, ' + Lang.num(r.skip) + ' টি আগে থেকেই আছে।')); return true; }
+                else {
+                  const m = tally(r.ok, r.ok === 1 ? ' book sent to Drive.' : ' books sent to Drive.', ' টি বই ড্রাইভে গেছে।', r.skip, r.failed, r.error);
+                  if (m) Ui.toast(m, r.failed || r.error ? Ui.WARN : Ui.OK);
+                  return !r.failed;
+                }
               } catch (e) { driveFail(e.message); }
               return false;
             }
@@ -3535,17 +3754,70 @@ jobs:
               });
             }
             function comingSoon() { Ui.toast(Lang.t('Coming soon', 'শীঘ্রই আসছে'), Ui.PLAIN); }
+            // ---------------------------------------------------------------- update (phone Updater) and notices
+            let updating = false;
+            const today = () => new Date().toDateString();
+            /** small state text at the right of the Settings "Update" row; nothing is shown when offline */
+            async function updateStatus(info) {
+              const r = await window.api.checkUpdate();
+              if (r.state === 'error') return;
+              info.textContent = (r.state === 'newer' ? Lang.t('Update Available', 'আপডেট আছে') : Lang.t('Up To Date', 'আপ টু ডেট')) + '  ›';
+            }
             async function updateApp() {
-              const pd = Ui.progress(Lang.t('Update', 'আপডেট'));
-              pd.set(Lang.t('Checking for updates…', 'আপডেট খোঁজা হচ্ছে…'), 0);
-              const off = window.api.onUpdateProgress((n) => pd.set(Lang.t('Downloading update…', 'আপডেট ডাউনলোড হচ্ছে…'), n));
+              if (updating) return;
+              updating = true;
+              Ui.toast(Lang.t('Checking for updates…', 'আপডেট খোঁজা হচ্ছে…'), Ui.INFO);
+              const [r] = await Promise.all([window.api.checkUpdate(), new Promise((done) => setTimeout(done, 1200))]);
+              updating = false;
+              if (r.state === 'error') { Ui.toast(Lang.t('Could not check for updates. Check your internet.', 'আপডেট খোঁজা যায়নি। ইন্টারনেট দেখুন।'), Ui.WARN); return; }
+              if (r.state === 'latest') { Ui.toast(Lang.t('Up To Date', 'আপ টু ডেট'), Ui.OK); return; }
+              Ui.confirm({ icon: Icon.DOWNLOAD, title: Lang.t('Update Available', 'নতুন আপডেট আছে'), msg: Lang.t('Do you want to update now?', 'এখন আপডেট দেবেন?'),
+                yes: Lang.t('Update', 'আপডেট'), onYes: downloadUpdate });
+            }
+            async function downloadUpdate() {
+              if (updating) return;
+              updating = true;
+              const pd = Ui.progress(Lang.t('Updating', 'আপডেট হচ্ছে'), () => window.api.cancelUpdate());
+              const text = Lang.t('Updating…', 'আপডেট হচ্ছে…');
+              pd.set(text, 0);
+              const off = window.api.onUpdateProgress((n) => pd.set(text, Math.floor(n)));
               let r;
-              try { r = await window.api.update(); } catch (e) { r = { state: 'error', error: e.message }; }
-              off();
-              if (r.state === 'installing') { pd.set(Lang.t('Installing. The app will restart.', 'ইনস্টল হচ্ছে। অ্যাপ আবার চালু হবে।'), 100); return; }
-              pd.dismiss();
-              if (r.state === 'latest') Ui.toast(Lang.t('The app is up to date.', 'অ্যাপ আপডেটেড আছে।'), Ui.OK);
-              else Ui.toast(Lang.t('Update failed: ', 'আপডেট হয়নি: ') + r.error, Ui.WARN);
+              try { r = await window.api.downloadUpdate(); } catch (_) { r = { state: 'error' }; }
+              off(); pd.dismiss(); updating = false;
+              if (r.state === 'ready') askInstall();
+              else if (r.state === 'error') Ui.toast(Lang.t('Update failed.', 'আপডেট হয়নি।'), Ui.WARN);
+            }
+            function askInstall() {
+              Ui.confirm({ icon: Icon.CHECK, title: Lang.t('Update Ready', 'আপডেট প্রস্তুত'), msg: Lang.t('Tap Install to finish.', 'শেষ করতে ইনস্টল চাপুন।'),
+                yes: Lang.t('Install', 'ইনস্টল'), onYes: () => window.api.installUpdate() });
+            }
+
+            const homeFree = () => !busy && !document.querySelector('.ui-overlay, .tree')
+              && !(typeof Reader !== 'undefined' && Reader.isOpen()) && !(window.Settings && Settings.isOpen());
+            /** developer's request: once for every version, first thing after a new install or update */
+            async function showNotice() {
+              const ver = await window.api.version();
+              if (window.api.settings.get().noticeVer === ver || !homeFree()) return;
+              Ui.notice(() => { window.api.settings.set({ noticeVer: ver }); setTimeout(checkDaily, 300); }, () => Settings.openManual());
+            }
+            /** look for an update once a day; a day without internet is not counted */
+            let dailyBusy = false;
+            async function checkDaily() {
+              const day = today();
+              if (dailyBusy || !homeFree() || window.api.settings.get().updateDay === day) return;
+              dailyBusy = true;
+              try {
+                const r = await window.api.checkUpdate();
+                if (r.state === 'error' || !homeFree()) return;
+                window.api.settings.set({ updateDay: day });
+                if (r.state === 'newer') Ui.confirm({ icon: Icon.DOWNLOAD, title: Lang.t('Update Available', 'আপডেট অ্যাভেইলেবল'), msg: Lang.t('A new version is ready.', 'নতুন ভার্সন এসেছে।'),
+                  yes: Lang.t('Update', 'আপডেট'), no: Lang.t('Later', 'পরে'), onYes: updateApp });
+              } finally { dailyBusy = false; }
+            }
+            async function startNotices() {
+              await showNotice();
+              checkDaily();
+              window.addEventListener('focus', checkDaily);
             }
             function showNestedMenu() {
               Ui.choose({
@@ -3585,26 +3857,61 @@ jobs:
               if (!f) return;
               if (f.error) { Ui.toast(f.error === 'library' ? Lang.t('Choose a folder outside the library.', 'লাইব্রেরির বাইরের ফোল্ডার বাছুন।') : Lang.t('Could not read it: ', 'পড়া যায়নি: ') + f.error, Ui.WARN); return; }
               if (!f.count) { Ui.toast(Lang.t('No PDF found there.', 'ওখানে কোনো PDF পাওয়া যায়নি।'), Ui.WARN); return; }
-              const go = async (sub) => {
+              const go = async (chosen) => {
                 busy = true;
+                window.api.lib.adding(true);
+                let done = false;
                 try {
-                  const r = await withZipProgress(Lang.t('Adding books', 'বই যোগ হচ্ছে'), () => window.api.lib.runImport(sub, Lang.t('Others', 'অন্যান্য')));
+                  const r = await withZipProgress(Lang.t('Adding books', 'বই যোগ হচ্ছে'), () => window.api.lib.runImport(chosen, Lang.t('Others', 'অন্যান্য')));
                   if (r.cancelled) { Ui.toast(Lang.t('Cancelled.', 'বাতিল করা হয়েছে।'), Ui.OK); return; }
                   if (!r.added) { Ui.toast(Lang.t('Could not read it: ', 'পড়া যায়নি: ') + r.error, Ui.WARN); return; }
-                  const pd = Ui.progress(Lang.t('Adding books', 'বই যোগ হচ্ছে'));
-                  try { await measureAll(r.added, pd); } finally { pd.dismiss(); }
+                  const fin = await finishAdding(r.added, addingBox());
+                  done = true;
+                  if (!fin) { Ui.toast(Lang.t('Cancelled.', 'বাতিল করা হয়েছে।'), Ui.OK); await resume(); return; }
                   await resume();
                   const n = r.added.length;
-                  let m = Lang.t(n + (n === 1 ? ' book added.' : ' books added.'), Lang.num(n) + ' টি বই যোগ হয়েছে।');
-                  if (r.skip) m += ' ' + Lang.t(r.skip + ' already there.', Lang.num(r.skip) + ' টি আগে থেকেই আছে।');
-                  if (r.failed) m += ' ' + Lang.t(r.failed + ' failed.', Lang.num(r.failed) + ' টি হয়নি।') + ' ' + r.error;
-                  if (r.kept) m += ' ' + Lang.t(r.kept + ' original file(s) could not be removed.', Lang.num(r.kept) + ' টির আসল ফাইল সরানো যায়নি।');
-                  Ui.toast(m, r.failed ? Ui.WARN : Ui.OK);
-                } finally { busy = false; }
+                  let m = addedText(n, r.skip, r.failed, r.failed ? r.error : '');
+                  if (fin.kept) m += ' ' + Lang.t(fin.kept + ' original file(s) could not be removed.', Lang.num(fin.kept) + ' টির আসল ফাইল সরানো যায়নি।');
+                  if (m) Ui.toast(m.trim(), r.failed ? Ui.WARN : Ui.OK);
+                } finally {
+                  if (!done) await window.api.lib.addFinish(true);   // cancelled or failed: nothing stays
+                  busy = false; window.api.lib.adding(false);
+                }
               };
-              if (f.needsChoice) Ui.choose({ headIcon: Icon.FOLDER, title: Lang.t('Inner folders become', 'ভিতরের ফোল্ডার কী হবে'), icons: [Icon.FOLDER, Icon.FOLDER],
-                items: [Lang.t('Nested Category', 'নেস্টেড বিভাগ'), Lang.t('Folder', 'ফোল্ডার')], pick: (w) => go(w === 1) });
-              else go(false);
+              askFolders(f.ask, 0, {}, go);
+            }
+            // phone askFolder: for each inner folder first its kind, then where to put it; books are added after the last one
+            function askFolders(ask, at, chosen, done) {
+              if (at >= ask.length) { done(chosen); return; }
+              const dirs = ask[at], shown = dirs.join(' › ');
+              Ui.choose({ headIcon: Icon.FOLDER, title: Lang.t('Add “' + shown + '” as', '“' + shown + '” কী হিসেবে যুক্ত হবে?'), sticky: true,
+                items: [Lang.t('Nested Category', 'নেস্টেড বিভাগ'), Lang.t('Nested Folder', 'নেস্টেড ফোল্ডার'), Lang.t('Cancel', 'বাতিল')],
+                icons: [Icon.FOLDER, Icon.FOLDER, Icon.CANCELX], noArrow: 2,
+                pick: async (w) => {
+                  if (w === 2) { Ui.toast(Lang.t('Cancelled.', 'বাতিল করা হয়েছে।'), Ui.OK); return; }
+                  const folder = w === 1, name = dirs[dirs.length - 1];
+                  const put = (to) => {
+                    const info = infos[dirs.join('/')];
+                    chosen[dirs.join('/')] = to.steps.concat({ name: (info && info.name) || name, folder, ord: info ? info.ord : -1 });
+                    askFolders(ask, at + 1, chosen, done);
+                  };
+                  const { node, infos } = await window.api.lib.importPlaces(chosen);
+                  showPlaces(node, name, folder, put, () => askFolders(ask, at, chosen, done));
+                } });
+            }
+            function showPlaces(node, name, folder, done, back) {
+              const pathOf = (n) => n.steps.map((s) => s.name).join(' › ');
+              const options = (n) => n.kids.filter((k) => folder || !k.folder);
+              const items = [], icons = [], acts = [];
+              if (node.steps.length) { items.push(pathOf(node)); icons.push(Icon.FOLDER); acts.push(() => done(node)); }
+              for (const k of options(node)) {
+                const last = !options(k).length;
+                items.push(last ? pathOf(k) : pathOf(k) + ' …'); icons.push(Icon.FOLDER);
+                acts.push(() => (last ? done(k) : showPlaces(k, name, folder, done, () => showPlaces(node, name, folder, done, back))));
+              }
+              items.push(Lang.t('Back', 'ফিরে যান')); icons.push(Icon.BACK); acts.push(back);
+              Ui.choose({ headIcon: Icon.FOLDER, title: Lang.t('Put “' + name + '” where?', '“' + name + '” কোথায় রাখবেন?'), sticky: true,
+                items, icons, noArrow: items.length - 1, pick: (i) => acts[i]() });
             }
 
             async function addBooks() {
@@ -3614,38 +3921,68 @@ jobs:
             }
             const cleanName = (f) => f.split(/[\\/]/).pop().replace(/\.pdf$/i, '').replace(/_/g, ' ').trim();
 
-            async function measureAll(added, pd) {   // phone second step: measure every page once, so books open at once
+            async function measureAll(added, pd, stopped) {   // phone second step: measure every page once, so books open at once
               const n = added.length;
-              for (let i = 0; i < n; i++) {
+              for (let i = 0; i < n && !(stopped && stopped()); i++) {
                 const head = '(' + Lang.num(i + 1) + '/' + Lang.num(n) + ') ' + added[i].title + '\n' + Lang.t('Measuring pages…', 'পৃষ্ঠার মাপ নেওয়া হচ্ছে…');
                 pd.set(head, 50 + i * 50 / n);
-                await Reader.measure(added[i].id, (pct) => pd.set(head, 50 + (i + pct / 100) * 50 / n));
+                const name = '(' + Lang.num(i + 1) + '/' + Lang.num(n) + ') ' + added[i].title + '\n';
+                await Reader.measure(added[i].id, (pct, done, total) => pd.set(done ? name + Lang.t('Preparing pages for instant opening… ', 'বই দ্রুত খোলার জন্য পাতা প্রস্তুত হচ্ছে… ') + Lang.num(done) + '/' + Lang.num(total) : head, Math.floor(50 + (i + pct / 100) * 50 / n)), stopped);
               }
             }
 
+              function addingBox() {
+                let ask = null;
+                const box = { cancelled: false };
+                box.pd = Ui.progress(Lang.t('Adding books', 'বই যোগ হচ্ছে'), () => {
+                  if (box.cancelled) return;
+                  ask = Ui.confirm({
+                    icon: Icon.BOOK, title: Lang.t('Cancel adding books?', 'বই যোগ বাতিল করবেন?'),
+                    msg: Lang.t('None of the books from this batch will be added.', 'এবারের কোনো বই যোগ হবে না।'),
+                    yes: Lang.t('Cancel adding', 'বাতিল করুন'), strong: true,
+                    onYes: () => { box.cancelled = true; window.api.lib.addCancel(); },
+                  });
+                });
+                box.close = () => { if (ask) ask.dismiss(); box.pd.dismiss(); };
+                return box;
+              }
+              /** measure the new books, then keep all of them or none; returns null when cancelled */
+              async function finishAdding(added, box) {
+                await measureAll(added, box.pd, () => box.cancelled);
+                box.close();   // finished before an answer: the books stay
+                const r = await window.api.lib.addFinish(box.cancelled);
+                return box.cancelled ? null : r;
+              }
+
+
             async function startImport(files, catId) {
-              const pd = Ui.progress(Lang.t('Adding books', 'বই যোগ হচ্ছে'));
+              const box = addingBox(), pd = box.pd;
               busy = true;
+              window.api.lib.adding(true);
               const off = window.api.lib.onProgress((p) => {
                 const i = Math.min(p.index, p.total - 1);
                 // copying = first half of the bar, measuring pages = second half
                 pd.set('(' + Lang.num(i + 1) + '/' + Lang.num(p.total) + ') ' + cleanName(p.name), Math.round((p.index + p.fraction) * 50 / p.total));
               });
-              let res;
+              let res, done = false;
               try {
                 const into = catId === sel ? fold : '';
-                const had = new Set(books.map((b) => b.id));
-                res = await window.api.lib.addBooks(files, catId);
-                if (into) { await refresh(); for (const b of books) if (!had.has(b.id)) await window.api.lib.moveBook(b.id, catId, into); }
-                const n = res.added.length;
-                await measureAll(res.added, pd);
-              } finally { off(); busy = false; pd.dismiss(); }
+                res = await window.api.lib.addBooks(files, catId, into);
+                if (!(await finishAdding(res.added, box))) res.cancelled = true;
+                done = true;
+              } finally {
+                off(); busy = false; box.close();
+                if (!done) await window.api.lib.addFinish(true);
+                window.api.lib.adding(false);
+              }
               await refresh(); select(catId);
-              const ok = res.added.length, bad = res.failed;
-              let m = '';
-              if (ok > 0) m = Lang.t(Lang.num(ok) + (ok === 1 ? ' book added. ' : ' books added. '), Lang.num(ok) + ' টি বই যোগ হয়েছে। ');
-              if (bad > 0) m += Lang.t(Lang.num(bad) + (bad === 1 ? ' book' : ' books') + ' could not be copied. The computer may be low on storage.', Lang.num(bad) + ' টি কপি করা যায়নি, কম্পিউটারে জায়গা কম হতে পারে।');
-              Ui.toast(m.trim(), bad > 0 ? Ui.WARN : Ui.OK);
+              if (res.cancelled) { Ui.toast(Lang.t('Cancelled.', 'বাতিল করা হয়েছে।'), Ui.OK); return; }
+              const ok = res.added.length, bad = res.failed, skip = res.skip;
+              const m = [];
+              if (ok > 0) m.push(addedText(ok));
+              if (bad > 0) m.push(Lang.t(Lang.num(bad) + (bad === 1 ? ' book' : ' books') + ' could not be copied. The computer may be low on storage.', Lang.num(bad) + ' টি কপি করা যায়নি, কম্পিউটারে জায়গা কম হতে পারে।'));
+              if (skip > 0) m.push(tally(0, '', '', skip));
+              if (m.length) Ui.toast(m.join(' '), bad > 0 ? Ui.WARN : Ui.OK);
             }
 
             // ---------------------------------------------------------------- book menu (hold or right-click)
@@ -3686,7 +4023,7 @@ jobs:
                 pick: (w) => {
                   if (w === 0) folderName(x.name, async (n) => { await window.api.lib.renameFolder(x.id, n); await refresh(); renderBooks(); });
                   else Ui.confirm({ icon: Icon.FOLDER, title: Lang.t('Delete this folder?', 'ফোল্ডারটি মুছবেন?'), msg: Lang.t('All books inside will go to Trash.', 'ভিতরের সব বই ট্র্যাশে যাবে।'), yes: Lang.t('Delete', 'মুছুন'), strong: true,
-                    onYes: async () => { await window.api.lib.removeFolder(x.id); await refresh(); renderBooks(); } });
+                    onYes: async () => { await window.api.lib.removeFolder(x.id); await refresh(); renderBooks(); Ui.toast(Lang.t('Moved to Trash', 'ট্র্যাশে পাঠানো হয়েছে')); } });
                 } });
             }
             function renameBook(b) {
@@ -3805,10 +4142,19 @@ jobs:
               Ui.choose({ headIcon: Icon.FOLDER, title: Lang.t('Move to where?', 'কোথায় নেবেন?'), items: to.map((d) => d.name), icons: null,
                 pick: async (i) => {
                   const d = to[i];
+                  if (!fs.length) { picked.clear(); await moveWithUndo(bs, d.cat, d.fo); return; }
+                  const wasF = fs.map((f) => ({ id: f.id, cat: f.cat, parent: f.parent || '' }));
+                  const wasB = bs.map((b) => ({ id: b.id, cat: b.cat, fo: b.fo, o: b.o }));
                   for (const f of fs) await window.api.lib.moveFolder(f.id, d.cat, d.fo);
                   for (const b of bs) await window.api.lib.moveBook(b.id, d.cat, d.fo);
                   picked.clear(); await refresh(); renderBooks();
-                  Ui.toast(Lang.t('Moved', 'সরানো হয়েছে'));
+                  undoToast(Lang.t('Moved', 'সরানো হয়েছে'), async () => {
+                    await refresh();
+                    if (!wasF.concat(wasB).every((x) => cat(x.cat))) { Ui.toast(Lang.t('The old category no longer exists', 'আগের বিভাগটি আর নেই'), Ui.INFO); return; }
+                    for (const f of wasF) await window.api.lib.moveFolder(f.id, f.cat, f.parent);
+                    for (const b of wasB) await window.api.lib.moveBook(b.id, b.cat, b.fo, b.o);
+                    await refresh(); renderBooks();
+                  });
                 } });
             }
             function deletePicked() {
@@ -3820,6 +4166,7 @@ jobs:
                     else await window.api.lib.trash(id);
                   }
                   picked.clear(); await refresh(); renderBooks();
+                  Ui.toast(Lang.t('Moved to Trash', 'ট্র্যাশে পাঠানো হয়েছে'));
                 } });
             }
             // phone dlSel: kept while Settings is open, cleared when the mode changes
@@ -3873,6 +4220,25 @@ jobs:
               return r;
             }
 
+            /** full-width Select All; long press (right click) offers "Select Only Books" */
+            function holdForBooks(btn, pickOnly) {
+              btn.classList.add('tree-all');
+              const flipAll = btn.onclick;
+              let timer = 0, held = false;
+              const only = () => {
+                const d = Ui.choose({ headIcon: Icon.CHECK, title: Lang.t('Select All', 'সব বাছুন'),
+                  items: [Lang.t('Select Only Books', 'শুধু বই বাছুন')], icons: [Icon.BOOK], noArrow: 0, pick: pickOnly });
+                const dot = el('b', '', '•');   // phone: a dot beside this heading
+                dot.style.cssText = 'font-size:30px;line-height:1;width:30px;text-align:center;color:' + Palette.c.text;
+                d.el.querySelector('.ui-head').firstChild.replaceWith(dot);
+              };
+              const stop = () => clearTimeout(timer);
+              btn.onpointerdown = (e) => { held = false; if (e.button === 0) timer = setTimeout(() => { held = true; only(); }, 500); };
+              btn.onpointerup = btn.onpointerleave = btn.onpointercancel = stop;
+              btn.onclick = (e) => { stop(); if (!held) flipAll.call(btn, e); };
+              btn.oncontextmenu = (e) => { e.preventDefault(); stop(); only(); };
+            }
+
             // browse every category, nested category and folder; tick; then act
             function exportTree(title, action, run, phone) {
               const chosen = phone ? kept.set : new Set(), stack = [];
@@ -3896,23 +4262,12 @@ jobs:
                   draw();
                 }));
                 const list = el('div', 'tree-list');
-                if (phone && tools.firstChild) {   // long press (right click) on Select All
-                  tools.firstChild.classList.add('tree-all');
-                  const btn = tools.firstChild, flipAll = btn.onclick;
-                  let timer = 0, held = false;
-                  const only = () => Ui.choose({ headIcon: Icon.CHECK, title: Lang.t('Select All', 'সব বাছুন'),
-                    items: [Lang.t('Select Only Books', 'শুধু বই বাছুন')], icons: [Icon.BOOK], pick: () => {
-                      if (!own.length) { Ui.toast(Lang.t('No books directly here', 'এখানে সরাসরি কোনো বই নেই'), Ui.INFO); return; }
-                      for (const b of all) chosen.delete(b.id);
-                      for (const b of own) chosen.add(b.id);
-                      draw();
-                    } });
-                  const stop = () => clearTimeout(timer);
-                  btn.onpointerdown = (e) => { held = false; if (e.button === 0) timer = setTimeout(() => { held = true; only(); }, 500); };
-                  btn.onpointerup = btn.onpointerleave = btn.onpointercancel = stop;
-                  btn.onclick = (e) => { stop(); if (!held) flipAll.call(btn, e); };
-                  btn.oncontextmenu = (e) => { e.preventDefault(); stop(); only(); };
-                }
+                if (phone && tools.firstChild) holdForBooks(tools.firstChild, () => {
+                  if (!own.length) { Ui.toast(Lang.t('No books directly here', 'এখানে সরাসরি কোনো বই নেই'), Ui.INFO); return; }
+                  for (const b of all) chosen.delete(b.id);
+                  for (const b of own) chosen.add(b.id);
+                  draw();
+                });
                 if (at && !phone) {   // tick this to take the whole category / folder
                   const r = pickRow((at.cat ? Lang.t('This folder: ', 'এই ফোল্ডার: ') : Lang.t('This category: ', 'এই বিভাগ: ')) + at.name, Icon.CHECK, state(all), () => flip(all));
                   r.classList.add('tree-this'); list.appendChild(r);
@@ -3963,10 +4318,19 @@ jobs:
               function draw() {
                 const every = items.length > 0 && items.every((n) => chosen.has(n.id));
                 const tools = el('div', 'row');
-                if (!loading && items.length) tools.append(el('button', 'btn', every ? Lang.t('Deselect All', 'সব বাদ দিন') : Lang.t('Select All', 'সব বাছুন'), () => {
-                  for (const n of items) if (every === chosen.has(n.id)) toggle(n);
-                  draw();
-                }));
+                if (!loading && items.length) {
+                  tools.append(el('button', 'btn', (every ? Lang.t('Deselect All', 'সব বাদ দিন') : Lang.t('Select All', 'সব বাছুন')) + ' (' + Lang.num(items.length) + ')', () => {
+                    for (const n of items) if (every === chosen.has(n.id)) toggle(n);
+                    draw();
+                  }));
+                  holdForBooks(tools.firstChild, () => {
+                    const own = items.filter((n) => !n.dir), at = stack[stack.length - 1];
+                    if (!own.length) { Ui.toast(Lang.t('No books directly here', 'এখানে সরাসরি কোনো বই নেই'), Ui.INFO); return; }
+                    for (const [id, n] of chosen) if (!at || n.up.some((u) => u.id === at.id)) chosen.delete(id);
+                    for (const n of own) toggle(n);
+                    draw();
+                  });
+                }
                 const list = el('div', 'tree-list');
                 for (const n of items) list.appendChild(pickRow(n.name, n.dir ? Icon.FOLDER : Icon.BOOK, chosen.has(n.id) ? 'all' : 'none', () => { toggle(n); draw(); }, n.dir ? () => { stack.push(n); load(); } : null));
                 if (!items.length) list.appendChild(el('div', 'home-empty', message));
@@ -3982,21 +4346,25 @@ jobs:
             }
 
             async function importFromDrive(picks) {
+              window.api.lib.adding(true);
+              let done = false;
               try {
-                const r = await withDriveProgress(Lang.t('Downloading…', 'ডাউনলোড হচ্ছে…'), () => window.api.lib.driveImport(picks));
+                const r = await withDriveProgress(Lang.t('Downloading…', 'ডাউনলোড হচ্ছে…'), () => window.api.lib.driveImport(picks, { cat: sel, fo: fold }));
                 if (r.cancelled) { Ui.toast(Lang.t('Cancelled.', 'বাতিল হয়েছে।'), Ui.INFO); return; }
-                if (r.added.length) {
-                  const pd = Ui.progress(Lang.t('Adding books', 'বই যোগ হচ্ছে'));
-                  busy = true;
-                  try { await measureAll(r.added, pd); } finally { busy = false; pd.dismiss(); }
-                }
-                await resume();
-                let m = Lang.t(r.added.length + ' added, ' + r.skip + ' already there.', Lang.num(r.added.length) + ' টি যোগ হয়েছে, ' + Lang.num(r.skip) + ' টি আগে থেকেই আছে।');
-                if (r.failed) m += ' ' + Lang.t(r.failed + ' failed: ', Lang.num(r.failed) + ' টি হয়নি: ') + r.error;
-                Ui.toast(m, r.failed ? Ui.WARN : Ui.OK);
+                busy = true;
+                  let fin;
+                  try { fin = await finishAdding(r.added, addingBox()); done = true; } finally { busy = false; }
+                  if (!fin) { Ui.toast(Lang.t('Cancelled.', 'বাতিল হয়েছে।'), Ui.INFO); await resume(); return; }
+                  await resume();
+                const m = addedText(r.added.length, r.skip, r.failed, r.failed ? r.error : '');
+                if (m) Ui.toast(m, r.failed ? Ui.WARN : Ui.OK);
               } catch (e) { driveFail(e.message); }
+              finally {
+                  if (!done) await window.api.lib.addFinish(true);
+                  window.api.lib.adding(false);
+                }
             }
-            return { show, resume, refresh, isBusy, select, openArrange, openImportExport, clearPicks: () => pickMode(''), updateApp, sortMenu };
+            return { show, resume, refresh, isBusy, select, openArrange, openImportExport, clearPicks: () => pickMode(''), updateApp, updateStatus, startNotices, sortMenu };
           })();
           BSHELF_EOF
           cat > src/renderer/icons.js <<'BSHELF_EOF'
@@ -4213,13 +4581,13 @@ jobs:
           <body>
             <div id="app"></div>
             <div id="skeleton" aria-hidden="true">
-              <div class="sk-file"><div class="sk sk-ico"></div><div class="sk-lines"><div class="sk sk-name" style="width:58%"></div><div class="sk sk-meta"></div></div></div>
-              <div class="sk-file"><div class="sk sk-ico"></div><div class="sk-lines"><div class="sk sk-name" style="width:42%"></div><div class="sk sk-meta"></div></div></div>
-              <div class="sk-file"><div class="sk sk-ico"></div><div class="sk-lines"><div class="sk sk-name" style="width:66%"></div><div class="sk sk-meta"></div></div></div>
-              <div class="sk-file"><div class="sk sk-ico"></div><div class="sk-lines"><div class="sk sk-name" style="width:36%"></div><div class="sk sk-meta"></div></div></div>
-              <div class="sk-file"><div class="sk sk-ico"></div><div class="sk-lines"><div class="sk sk-name" style="width:52%"></div><div class="sk sk-meta"></div></div></div>
-              <div class="sk-file"><div class="sk sk-ico"></div><div class="sk-lines"><div class="sk sk-name" style="width:61%"></div><div class="sk sk-meta"></div></div></div>
-              <div class="sk-file"><div class="sk sk-ico"></div><div class="sk-lines"><div class="sk sk-name" style="width:44%"></div><div class="sk sk-meta"></div></div></div>
+              <div class="sk-file"><div class="sk-lines"><div class="sk sk-name" style="width:58%"></div><div class="sk sk-meta"></div></div></div>
+              <div class="sk-file"><div class="sk-lines"><div class="sk sk-name" style="width:42%"></div><div class="sk sk-meta"></div></div></div>
+              <div class="sk-file"><div class="sk-lines"><div class="sk sk-name" style="width:66%"></div><div class="sk sk-meta"></div></div></div>
+              <div class="sk-file"><div class="sk-lines"><div class="sk sk-name" style="width:36%"></div><div class="sk sk-meta"></div></div></div>
+              <div class="sk-file"><div class="sk-lines"><div class="sk sk-name" style="width:52%"></div><div class="sk sk-meta"></div></div></div>
+              <div class="sk-file"><div class="sk-lines"><div class="sk sk-name" style="width:61%"></div><div class="sk sk-meta"></div></div></div>
+              <div class="sk-file"><div class="sk-lines"><div class="sk sk-name" style="width:44%"></div><div class="sk sk-meta"></div></div></div>
             </div>
             <script defer src="lang.js"></script>
             <script defer src="palette.js"></script>
@@ -4332,14 +4700,54 @@ jobs:
               return r;
             }
 
-            /** used right after import: measure once and cache. Failure is harmless (measured again on first open). */
-            async function measure(id, onPct) {
+            // ------------------------------------------------------------ page pictures (phone PageCache)
+            const cacheWidth = () => Math.min(MAX_BASE_PX, Math.round(window.screen.width * (window.devicePixelRatio || 1)));
+
+            /** save a picture of every page; pages already saved are skipped, so a stopped job continues later */
+            async function warm(id, doc, onPage, stopped) {
+              if (await window.api.pages.info(id)) return;
+              const w = cacheWidth(), n = doc.numPages;
+              let failed = 0, streak = 0;
+              for (let i = 0; i < n; i++) {
+                if (stopped && stopped()) return;
+                if (!(await window.api.pages.has(id, w, i))) {
+                  const canvas = document.createElement('canvas');
+                  let ok = false;
+                  try {
+                    const page = await doc.getPage(i + 1);
+                    const viewport = page.getViewport({ scale: w / page.getViewport({ scale: 1 }).width });
+                    canvas.width = w; canvas.height = Math.max(1, Math.round(viewport.height));
+                    await page.render({ canvasContext: canvas.getContext('2d', { alpha: false }), viewport }).promise;
+                    const blob = await new Promise((done) => canvas.toBlob(done, 'image/jpeg', 0.9));
+                    ok = await window.api.pages.write(id, w, i, new Uint8Array(await blob.arrayBuffer()));
+                    page.cleanup();
+                  } catch (_) { ok = false; }
+                  canvas.width = canvas.height = 0;
+                  if (ok) streak = 0; else { failed++; if (++streak >= 5) return; }   // disk full or broken PDF
+                }
+                if (onPage) onPage(i + 1, n);
+              }
+              if (!failed) await window.api.pages.done(id, w);
+            }
+
+            /** used right after import: page sizes and page pictures. Failure is harmless (done again on first open). */
+            async function measure(id, onPct, stopped) {
               let d = null;
               try {
                 d = await loadDoc(id);
-                const r = await scan(d.doc, onPct);
+                const r = await scan(d.doc, (p) => { if (onPct) onPct(p * 0.05); });
                 await window.api.sizes.write(id, r);
+                await warm(id, d.doc, (done, total) => { if (onPct) onPct(5 + done * 95 / total, done, total); }, stopped);
               } catch (_) { /* ignore */ } finally { if (d) d.task.destroy(); }
+            }
+
+            /** books added earlier have no pictures yet: make them quietly after the first open, one book at a time */
+            let later = Promise.resolve();
+            const queued = new Set();
+            function warmLater(id) {
+              if (queued.has(id)) return;
+              queued.add(id);
+              later = later.then(() => measure(id)).then(() => { queued.delete(id); });
             }
 
             // ------------------------------------------------------------ open / close
@@ -4361,21 +4769,36 @@ jobs:
               try {
                 let ratios = await window.api.sizes.read(id);
                 if (S !== s) return;
+                s.cacheW = await window.api.pages.info(id);
+                if (S !== s) return;
                 if (ratios) apply(s, ratios);                     // fast path: pages are laid out before the PDF is parsed
-                const d = await loadDoc(id);
-                if (S !== s) { d.task.destroy(); return; }
-                s.task = d.task; s.doc = d.doc;
-                if (!ratios || ratios.length !== d.doc.numPages) {
-                  s.loading.style.display = '';
-                  s.loading.textContent = Lang.t('Getting this book ready for the first time…\nThis happens only once.',
-                    'বইটি প্রথমবার খোলার জন্য প্রস্তুত হচ্ছে…\nশুধু এই একবারই সময় লাগবে।');
-                  ratios = await scan(d.doc, null, () => S !== s);
-                  if (S !== s) return;
-                  window.api.sizes.write(id, ratios);
-                  apply(s, ratios);
+                s.needDoc = () => {
+                  if (s.doc || s.docAsked) return;
+                  s.docAsked = true;
+                  loadDoc(id).then((d) => {
+                    if (S !== s) { d.task.destroy(); return; }
+                    s.task = d.task; s.doc = d.doc;
+                    update(s);
+                  }).catch((e) => console.warn('open failed', e));
+                };
+                // saved sizes and page pictures are enough to read: the PDF itself stays on disk
+                if (!ratios || !s.cacheW) {
+                  const d = await loadDoc(id);
+                  if (S !== s) { d.task.destroy(); return; }
+                  s.task = d.task; s.doc = d.doc;
+                  if (!ratios || ratios.length !== d.doc.numPages) {
+                    s.loading.style.display = '';
+                    s.loading.textContent = Lang.t('Getting this book ready for the first time…\nThis happens only once.',
+                      'বইটি প্রথমবার খোলার জন্য প্রস্তুত হচ্ছে…\nশুধু এই একবারই সময় লাগবে।');
+                    ratios = await scan(d.doc, null, () => S !== s);
+                    if (S !== s) return;
+                    window.api.sizes.write(id, ratios);
+                    apply(s, ratios);
+                  }
                 }
                 s.loading.style.display = 'none';
                 update(s);
+                if (!s.cacheW) warmLater(id);
               } catch (e) {
                 console.warn('open failed', e);
                 if (S !== s) return;
@@ -4581,9 +5004,29 @@ jobs:
 
             const baseWidth = (s) => Math.min(MAX_BASE_PX, Math.round(s.vw * (window.devicePixelRatio || 1)));
 
+            /** show the saved picture of the page (no PDF needed); false when there is none */
+            function showSaved(s, i, p) {
+              if (!s.cacheW || p.noSaved) return false;
+              if (p.baseW) return true;
+              p.baseW = s.cacheW;
+              const here = () => S === s && s.els.get(i) === p;
+              const fail = () => { if (!here()) return; p.noSaved = true; p.baseW = 0; renderBase(s, i); };
+              window.api.pages.read(s.id, s.cacheW, i).then((bytes) => {
+                if (!here()) return;
+                if (!bytes) { fail(); return; }
+                const img = new Image(), url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
+                img.onload = () => { URL.revokeObjectURL(url); if (!here()) return; img.className = 'rd-base'; img.draggable = false; free(p.base); p.base = img; p.el.prepend(img); };
+                img.onerror = () => { URL.revokeObjectURL(url); fail(); };
+                img.src = url;
+              }).catch(fail);
+              return true;
+            }
+
             function renderBase(s, i) {
               const p = s.els.get(i), w = baseWidth(s);
-              if (!p || !s.doc || p.baseW === w) return;
+              if (!p || showSaved(s, i, p)) return;
+              if (!s.doc) { if (s.needDoc) s.needDoc(); return; }
+              if (p.baseW === w) return;
               cancel(p.baseJob);
               p.baseW = w;                              // also stops retry loops on a broken page
               p.baseJob = draw(s, i, w, w, Math.max(1, Math.round(w * s.ratio[i])), 0, 0, (canvas) => {
@@ -4593,8 +5036,9 @@ jobs:
             }
 
             function renderTiles(s) {
-              if (!s.ready || !s.doc) return;
-              const dpr = window.devicePixelRatio || 1, pageW = s.vw * s.scale, sharp = pageW * dpr > baseWidth(s) * 1.05;
+              if (!s.ready) return;
+              const dpr = window.devicePixelRatio || 1, pageW = s.vw * s.scale, sharp = pageW * dpr > (s.cacheW || baseWidth(s)) * 1.05;
+              if (!s.doc) { if (sharp && s.needDoc) s.needDoc(); return; }
               const x0 = s.view.scrollLeft, y0 = s.view.scrollTop, x1 = x0 + s.vw, y1 = y0 + s.vh;
               for (const [i, p] of s.els) {
                 const top = s.top[i] * s.scale, pageH = s.ratio[i] * pageW;
@@ -4759,6 +5203,7 @@ jobs:
             function close() {
               if (!root) return;
               ticket++;
+              direct = false;
               document.removeEventListener('keydown', onKey);
               root.remove(); root = null;
               document.getElementById('app').inert = false;
@@ -4786,7 +5231,9 @@ jobs:
               document.body.appendChild(root);
             }
 
-            function goBack() { if (view === 'menu') close(); else showMenu(); }
+            let direct = false;      // manual opened from the developer's request: Back returns Home
+            function openManual() { open(); direct = true; showManual(Lang.bn, 0); }
+            function goBack() { if (view === 'menu' || direct) close(); else showMenu(); }
 
             function onKey(e) {
               if (document.querySelector('.ui-overlay, .tree')) return;
@@ -4832,6 +5279,7 @@ jobs:
               link.style.color = Palette.c.muted;
               link.onclick = () => showManual(Lang.bn, 0);
               root.appendChild(link);
+              const update = menuRow(Lang.t('Update', 'আপডেট'), '', () => Home.updateApp(), 'set-update');
               body.append(
                 themeRow(),
                 readingRow(),
@@ -4839,8 +5287,9 @@ jobs:
                 editRow(),
                   menuRow(Lang.t('Import / Export', 'ইমপোর্ট / এক্সপোর্ট'), '', () => Home.openImportExport(), 'set-io'),
                   menuRow(Lang.t('Trash', 'ট্র্যাশ'), n === 0 ? Lang.t('Empty', 'খালি') : countText(n), showTrash, 'set-trash'),
-                  menuRow(Lang.t('Update', 'আপডেট'), '', () => Home.updateApp(), 'set-update'),
+                  update,
               );
+              Home.updateStatus(update.querySelector('.set-info'));
             }
 
             // click = edit mode; click and hold (or right-click) = sort by letter / number
@@ -5016,15 +5465,15 @@ jobs:
               back.disabled = del.disabled = true;
               for (const id of chosen) await window.api.lib.restore(id);
               await refreshTrash();
-              Ui.toast(Lang.t('Book restored', 'বইটি ফিরিয়ে আনা হয়েছে'));
+              Ui.toast(Lang.t('Restored', 'ফিরিয়ে আনা হয়েছে'));
             };
             del.onclick = () => {
               const ids = [...chosen];
               Ui.confirm({
                 icon: Icon.TRASH, title: Lang.t('Delete forever?', 'চিরতরে মুছবেন?'),
-                msg: Lang.t('The selected books cannot be restored. All their drawings will be deleted too.',
-                  'বাছাই করা বই আর ফেরানো যাবে না। এগুলোর সব দাগও মুছে যাবে।'),
-                yes: Lang.t('Delete forever', 'চিরতরে মুছুন'), strong: true,
+                msg: Lang.t(ids.length + ' selected will be deleted with drawings. You can undo for a few seconds.',
+                  'বাছা ' + Lang.num(ids.length) + ' টি বই দাগসহ মুছে যাবে। কয়েক সেকেন্ডের মধ্যে Undo করা যাবে।'),
+                yes: Lang.t('Delete', 'মুছুন'), strong: true,
                 onYes: async () => {
                   if (endUndo) endUndo();
                   ids.forEach((id) => hidden.add(id));
@@ -5059,7 +5508,7 @@ jobs:
               });
             }
 
-            return { open, close, isOpen };
+            return { open, openManual, close, isOpen };
           })();
           BSHELF_EOF
           cat > src/renderer/style.css <<'BSHELF_EOF'
@@ -5072,7 +5521,6 @@ jobs:
           #skeleton[hidden] { display: none; }
           .sk { background: rgba(128,128,128,0.22); border-radius: 6px; animation: sk-pulse 1.1s ease-in-out infinite; }
           .sk-file { display: flex; align-items: center; gap: 14px; max-width: 928px; margin: 0 auto; padding: 14px 8px; border-bottom: 1px solid rgba(128,128,128,0.18); }
-          .sk-ico { width: 34px; height: 42px; flex: none; clip-path: polygon(0 0, 66% 0, 100% 27%, 100% 100%, 0 100%); }
           .sk-lines { flex: 1; }
           .sk-name { height: 14px; margin-bottom: 9px; }
           .sk-meta { width: 90px; height: 10px; }
@@ -5106,6 +5554,7 @@ jobs:
           .ui-row { display: flex; align-items: center; padding: 12px 14px; border: 1px solid; border-radius: 16px; margin-bottom: 8px; cursor: pointer; }
           .ui-row:hover { filter: brightness(.97); }
           .ui-row-t { flex: 1; padding: 0 8px 0 12px; word-break: break-word; }
+          .ui-row-t.ui-row-one { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
           .ui-bar { height: 10px; border-radius: 5px; overflow: hidden; }
           .ui-bar-fill { height: 100%; width: 0; border-radius: 5px; transition: width .12s linear; min-width: 10px; }
           .ui-toast { position: fixed; left: 50%; bottom: 48px; transform: translateX(-50%); z-index: 6000; display: flex; align-items: center; padding: 8px 18px 8px 12px; border-radius: 26px; box-shadow: 0 4px 16px rgba(0,0,0,.3); max-width: calc(100vw - 48px); pointer-events: none; }
@@ -5261,17 +5710,32 @@ jobs:
           let endUndo = null;   // phone undoToast(): 6 s; a new toast finishes the previous one
           function undoToast(msg, undo, expire) {
             if (endUndo) endUndo();
-            const t = document.createElement('div'); t.textContent = msg;
-            t.style.cssText = 'position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:4999;padding:12px 20px;border-radius:22px;text-align:center';
-            t.style.background = Palette.c.text; t.style.color = Palette.c.homeBg;
-            const u = document.createElement('button'); u.textContent = Lang.t('By mistake? Undo', 'ভুলে হয়েছে? Undo');
-            u.style.cssText = 'display:block;margin:6px auto 0;border:0;background:none;color:inherit;font-weight:bold;cursor:pointer';
-            t.appendChild(u); document.body.appendChild(t);
-            const close = () => { clearTimeout(timer); t.remove(); if (endUndo === finish) endUndo = null; };
-            const finish = () => { close(); if (expire) expire(); };
+            // two separate messages (phone): "done" on top fades quickly, Undo below stays 6 seconds
+            const t = document.createElement('div');
+            t.style.cssText = 'position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:4999;display:flex;flex-direction:column;align-items:center;width:max-content;max-width:calc(100vw - 48px)';
+            const pill = (tag, text, css) => {
+              const e = document.createElement(tag); e.textContent = text;
+              e.style.cssText = 'border:0;font-family:inherit;box-shadow:0 4px 16px rgba(0,0,0,.3);' + css;
+              e.style.background = Palette.c.text; e.style.color = Palette.c.bg;
+              t.appendChild(e); return e;
+            };
+            const done = pill('div', msg, 'padding:12px 18px;border-radius:26px;font-size:14px');
+            const u = pill('button', Lang.t('By mistake? Undo', 'ভুলে হয়েছে? Undo'), 'margin-top:10px;padding:12px 20px;border-radius:22px;font-size:15px;cursor:pointer');
+            document.body.appendChild(t);
+            t.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200 });
+            const fade = setTimeout(() => {
+              done.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, fill: 'forwards' }).onfinish = () => { done.style.visibility = 'hidden'; };
+            }, 1500);
+            let over = false;
+            const close = () => {
+              over = true; clearTimeout(timer); clearTimeout(fade); if (endUndo === finish) endUndo = null;
+              t.style.pointerEvents = 'none';
+              t.animate([{ opacity: 1, transform: 'translate(-50%,0)' }, { opacity: 0, transform: 'translate(-50%,28px)' }], { duration: 280, fill: 'forwards' }).onfinish = () => t.remove();
+            };
+            const finish = () => { if (over) return; close(); if (expire) expire(); };
             const timer = setTimeout(finish, 6000);
             endUndo = finish;
-            u.onclick = () => { close(); undo(); };
+            u.onclick = () => { if (over) return; close(); undo(); };
           }
           const Ui = (() => {
             const OK = 0, INFO = 1, WARN = 2, PLAIN = 3;
@@ -5394,19 +5858,42 @@ jobs:
               return d;
             }
 
+            // phone notice(): the developer's request; closes only by OK or the link
+            function notice(seen, openManual) {
+              const sh = shell(Icon.INFO, Palette.c.text, Lang.t("Developer's Request", 'ডেভেলপারের রিকোয়েস্ট'));
+              const dot = h('div'); dot.style.cssText = 'width:8px;height:8px;border-radius:50%;flex:none;margin:11px 3.5px;background:' + Palette.c.text;
+              sh.root.querySelector('.ui-head').firstChild.replaceWith(dot);
+              const m = txt(Lang.t('If you have not read the manual and privacy yet, please read the privacy and manual.',
+                'যদি আপনি এখনো ম্যানুয়াল এবং প্রাইভেসি না পড়ে থাকেন, তাহলে প্রাইভেসি এবং ম্যানুয়াল পড়ে নিন।'), 15, Palette.c.text, false);
+              m.style.cssText += ';line-height:1.6;padding-top:4px';
+              sh.body.appendChild(m);
+              const d = make(sh.root, false);
+              const link = h('button', '', 'Privacy & Manual');
+              link.style.cssText = 'display:block;font:inherit;font-size:15px;font-weight:600;background:none;border:0;padding:22px 0 10px;text-decoration:underline;cursor:pointer;color:' + Palette.c.text;
+              link.onclick = () => { d.dismiss(); seen(); openManual(); };
+              const ok = solid('OK', false);
+              ok.style.cssText += ';display:block;width:95px;height:43px;padding:0;margin:12px 0 2px auto';
+              ok.onclick = () => { d.dismiss(); seen(); };
+              sh.body.append(link, ok);
+              return d;
+            }
+
             // ------------------------------------------------------------ choose from list (right-click on longIdx = phone long-press)
             function choose(o) {
               const sh = shell(o.headIcon, Palette.c.text, o.title);
-              const d = make(sh.root, true);
+              const d = make(sh.root, !o.sticky);
               const list = h('div', 'ui-list');
+              const fit = [];
               o.items.forEach((label, i) => {
                 const icon = o.icons && i < o.icons.length ? o.icons[i] : Icon.FOLDER;
                 const color = icon === Icon.TRASH ? RED : Palette.c.text;
                 const row = h('div', 'ui-row');
                 row.style.background = Palette.c.bg; row.style.borderColor = Palette.c.line;
-                row.appendChild(Icon.el(icon, color, 28));
+                if (icon !== null) row.appendChild(Icon.el(icon, color, 28));
                 const t = txt(label, 16, color, true); t.className += ' ui-row-t'; row.appendChild(t);
-                row.appendChild(txt('›', 22, Palette.c.muted, false));
+                if (icon === null) t.style.paddingLeft = '0';
+                if ([].concat(o.oneLine).includes(i)) { t.className += ' ui-row-one'; fit.push(t); }
+                if (![].concat(o.noArrow).includes(i)) row.appendChild(txt('›', 22, Palette.c.muted, false));
                 let timer = 0, held = false;
                 const stop = () => clearTimeout(timer);
                 const hold = () => { stop(); if (held || ![].concat(o.longIdx).includes(i) || !o.onLong) return; held = true; d.dismiss(); o.onLong(i); };
@@ -5417,6 +5904,8 @@ jobs:
                 list.appendChild(row);
               });
               sh.body.appendChild(list);
+              // phone fitOneLine: keep on one line, making the letters a little smaller if needed
+              for (const t of fit) for (let size = 16; size > 11 && t.scrollWidth > t.clientWidth; ) t.style.fontSize = (size -= 0.5) + 'px';
               return d;
             }
 
@@ -5490,7 +5979,7 @@ jobs:
               v.animate([{ opacity: 0, transform: 'translateY(12px)' }, { opacity: 1, transform: 'translateY(0)' }], { duration: 220 });
             }
 
-            return { make, OK, INFO, WARN, PLAIN, RED, toast, confirm, input, choose, duplicate, progress, button, slideOut, shrinkOut, fadeIn };
+            return { make, notice, OK, INFO, WARN, PLAIN, RED, toast, confirm, input, choose, duplicate, progress, button, slideOut, shrinkOut, fadeIn };
           })();
           BSHELF_EOF
           cat > test/fakedrive.js <<'BSHELF_EOF'
@@ -6085,8 +6574,16 @@ jobs:
           static class Program
           {
               [STAThread]
+              [DllImport("psapi.dll")] static extern bool EmptyWorkingSet(IntPtr process);
+
               static void Main(string[] args)
               {
+                  if (args.Length > 1 && args[0] == "--trim")
+                  {
+                      for (int i = 1; i < args.Length; i++)
+                          try { EmptyWorkingSet(System.Diagnostics.Process.GetProcessById(int.Parse(args[i])).Handle); } catch { }
+                      return;
+                  }
                   List<IStorageItem> items = new List<IStorageItem>();
                   foreach (string p in File.ReadAllLines(args[0]))
                   {
