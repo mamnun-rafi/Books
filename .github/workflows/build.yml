@@ -3684,7 +3684,7 @@ jobs:
              }
          }
 
-         /** "কোথায় রাখবেন" — প্রথমে মূল বিভাগগুলো। */
+         /** "কোথায় রাখবেন" — শুধু এই ইমপোর্টের মূল বিভাগ ও তার ভিতরেরগুলো। */
          private void askPlace(final Uri uri, final boolean zip, final Found f, final ArrayList<List<String>> ask,
                                final int at, final java.util.Map<String, ArrayList<String[]>> chosen, final boolean folder) {
              final List<String> dirs = ask.get(at);
@@ -3697,28 +3697,55 @@ jobs:
                  chosen.put(join(dirs), steps);
                  askFolder(uri, zip, f, ask, at + 1, chosen);
              };
-             showPlaces(destTree(f, chosen), name, folder, done,
+             showPlaces(mainNode(f, chosen), name, folder, done,
                      () -> askFolder(uri, zip, f, ask, at, chosen));
          }
 
-         /** node-এর ভিতরের তালিকা (node মূল হলে সব মূল বিভাগ)। ভিতরে কিছু না থাকা সারি চাপলেই সেটি বাছা হয়। */
+         /** বাছা ফোল্ডার বা ZIP-এর মূল বিভাগ। পুরো লাইব্রেরির এক্সপোর্ট হলে মূল বিভাগ একটি নয়, তাই পুরো গাছ। */
+         private FolderPlan.Node mainNode(Found f, java.util.Map<String, ArrayList<String[]>> chosen) {
+             FolderPlan.Node root = destTree(f, chosen);
+             FolderPlan.Info top = f.infos.get("");
+             if (top != null && "root".equals(top.kind)) {
+                 return root;
+             }
+             String main = FolderPlan.place(f.picked, new ArrayList<String>(), f.infos, chosen, "").get(0)[0];
+             for (FolderPlan.Node k : root.kids) {
+                 if (!k.folder && k.name.equals(main)) {
+                     return k;
+                 }
+             }
+             return root;
+         }
+
+         /** পুরো পথ, যেমন "গণিত › বীজগণিত"। */
+         private static String pathOf(FolderPlan.Node n) {
+             StringBuilder s = new StringBuilder();
+             for (String[] step : n.steps) {
+                 if (s.length() > 0) {
+                     s.append(" › ");
+                 }
+                 s.append(step[0]);
+             }
+             return s.toString();
+         }
+
+         /** node ও তার ভিতরের তালিকা, প্রতিটিতে পুরো পথ। ✓ চিহ্নের সারি চাপলে সরাসরি সেখানেই যায়। */
          private void showPlaces(final FolderPlan.Node node, final String name, final boolean folder,
                                  final java.util.function.Consumer<FolderPlan.Node> done, final Runnable back) {
-             final boolean top = node.steps.isEmpty();
              final ArrayList<String> names = new ArrayList<String>();
              final ArrayList<Integer> icons = new ArrayList<Integer>();
              final ArrayList<Runnable> acts = new ArrayList<Runnable>();
-             if (!top) {
-                 names.add(node.name + (node.folder ? Lang.t("    (This Folder)", "    (এই ফোল্ডার)")
-                         : Lang.t("    (This Category)", "    (এই বিভাগ)")));
+             if (!node.steps.isEmpty()) {
+                 names.add("✓ " + pathOf(node));
                  icons.add(IconView.FOLDER);
                  acts.add(() -> done.accept(node));
              }
              for (final FolderPlan.Node k : node.options(folder)) {
-                 names.add(k.name);
+                 final boolean last = k.options(folder).isEmpty();
+                 names.add(last ? "✓ " + pathOf(k) : pathOf(k) + " …");
                  icons.add(IconView.FOLDER);
                  acts.add(() -> {
-                     if (k.options(folder).isEmpty()) {
+                     if (last) {
                          done.accept(k);
                      } else {
                          showPlaces(k, name, folder, done, () -> showPlaces(node, name, folder, done, back));
@@ -3732,11 +3759,9 @@ jobs:
              for (int i = 0; i < ic.length; i++) {
                  ic[i] = icons.get(i);
              }
-             final String title = !top ? node.name
-                     : Lang.t("Put “" + name + "” inside which one?", "“" + name + "” কোথায় রাখবেন?");
+             final String title = Lang.t("Put “" + name + "” where?", "“" + name + "” কোথায় রাখবেন?");
              Jobs.whenVisible(a -> {
                  Ui.sticky = true;
-                 Ui.oneLine = true;
                  Ui.choose(a, Palette.load(a), IconView.FOLDER, title, names.toArray(new String[0]), ic,
                          idx -> acts.get(idx).run());
              });
