@@ -1750,6 +1750,7 @@ jobs:
      pendingCat = cat;
      pendingFolder = folder;
      Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+     i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);   // যোগ হলে আসল ফাইল সরানোর অনুমতি
      i.addCategory(Intent.CATEGORY_OPENABLE);
      i.setType("application/pdf");
      i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
@@ -1790,6 +1791,8 @@ jobs:
      busy = true;
      final ArrayList<Store.Book> made = new ArrayList<Store.Book>();
           final Dup dup = new Dup(this, store, pd);
+     // যে বই পুরোপুরি কপি হয়েছে, তার আসল ফাইলের ঠিকানা
+     final java.util.HashMap<Store.Book, Uri> sources = new java.util.HashMap<Store.Book, Uri>();
      new Thread(() -> {
      final ArrayList<Store.Book> added = new ArrayList<Store.Book>();
      int failed = 0;
@@ -1849,6 +1852,10 @@ jobs:
      } else if (same != null) {
      dup.swap(same, b);
      }
+     final long size = querySize(u);
+     if (size > 0 && out.length() == size) {
+         sources.put(b, u);
+     }
      added.add(b);
      } else {
      failed++;
@@ -1869,6 +1876,22 @@ jobs:
      }
      store.addImported(added);
      dup.finish();
+     // move: অ্যাপে সেভ হওয়ার পরেই কেবল ফোনের আসল ফাইল মোছা হয়
+     int kept = 0;
+     for (Store.Book x : added) {
+         Uri src = sources.get(x);
+         boolean gone = false;
+         if (src != null) {
+             try {
+                 gone = android.provider.DocumentsContract.deleteDocument(getContentResolver(), src);
+             } catch (Exception e) {
+                 // এই জায়গা থেকে মোছার অনুমতি নেই
+             }
+         }
+         if (!gone) {
+             kept++;
+         }
+     }
      busy = false;
      pd.dismiss();
      select(cat);
@@ -1886,7 +1909,11 @@ jobs:
           if (skip > 0) {
      m += " " + Lang.t(Palette.bn(skip) + " already there.", Palette.bn(skip) + " টি আগে থেকেই আছে।");
      }
-     Jobs.result(m.trim(), bad > 0 ? Ui.WARN : Ui.OK);
+     if (kept > 0) {
+         m += " " + Lang.t(Palette.bn(kept) + " original file(s) could not be removed from the phone.",
+                 Palette.bn(kept) + " টির আসল ফাইল ফোন থেকে সরানো যায়নি।");
+     }
+     Jobs.result(m.trim(), bad > 0 || kept > 0 ? Ui.WARN : Ui.OK);
      });
      }).start();
      }
@@ -5933,7 +5960,7 @@ jobs:
      new String[]{
      Lang.t("As a Folder (ZIP)", "ফোল্ডার আকারে (ZIP)"),
      Lang.t("As Separate Files", "আলাদা ফাইল হিসেবে")},
-     new int[]{IconView.FOLDER, IconView.BOOK},
+     new int[]{ViewMenu.ZIP_ICON, IconView.BOOK},
      which -> {
      if (which == 0) {
      shareFolder(list);
@@ -6000,8 +6027,8 @@ jobs:
      Ui.choose(this, pal, IconView.DOWNLOAD, Lang.t("How to save?", "কীভাবে সেভ করবেন?"),
      new String[]{
      Lang.t("As Files", "ফাইল হিসেবে"),
-     Lang.t("As a ZIP (with folders)", "ZIP হিসেবে (ফোল্ডারসহ)")},
-     new int[]{IconView.BOOK, IconView.FOLDER},
+     Lang.t("As a ZIP (With Folders)", "ZIP হিসেবে (ফোল্ডারসহ)")},
+     new int[]{IconView.BOOK, ViewMenu.ZIP_ICON},
      which -> {
      dlZip = which == 1;
      dlStart(list);
@@ -11070,6 +11097,7 @@ jobs:
          }
 
          private static final class Found {
+             boolean other;   // ZIP-এ PDF ছাড়া অন্য ফাইল
              String picked;
              final ArrayList<Pdf> pdfs = new ArrayList<Pdf>();
              final HashMap<String, FolderPlan.Info> infos = new HashMap<String, FolderPlan.Info>();
@@ -11251,6 +11279,8 @@ jobs:
                          p.name = name;
                          p.source = e.getName();
                          f.pdfs.add(p);
+                     } else if (!name.startsWith("._") && !name.equals(".DS_Store")) {
+                         f.other = true;
                      }
                  }
              }
@@ -11292,6 +11322,7 @@ jobs:
              final ArrayList<Store.Book> made = new ArrayList<Store.Book>();
                           dup = new Dup(act, store, pd);
      final int[] count = new int[3];   // যোগ হলো, আগে থেকে আছে, হয়নি
+             final ArrayList<String> moved = new ArrayList<String>();   // ফোল্ডারের যেসব ফাইল যোগ হলো
              new Thread(() -> {
                  String error = null;
                  try {
@@ -11317,7 +11348,19 @@ jobs:
                              Pdf p = f.pdfs.get(i);
                              try (InputStream in = act.getContentResolver()
                                      .openInputStream(DocumentsContract.buildDocumentUriUsingTree(uri, p.source))) {
-                                 one(p, in, -1, i, f.pdfs.size(), placer, made, count, pd);
+                                 long size = -1;
+                                 try (Cursor c = act.getContentResolver().query(
+                                         DocumentsContract.buildDocumentUriUsingTree(uri, p.source),
+                                         new String[]{DocumentsContract.Document.COLUMN_SIZE}, null, null, null)) {
+                                     if (c != null && c.moveToFirst() && !c.isNull(0)) {
+                                         size = c.getLong(0);
+                                     }
+                                 }
+                                 final int was = count[0];
+                                 one(p, in, size, i, f.pdfs.size(), placer, made, count, pd);
+                                 if (count[0] > was) {
+                                     moved.add(p.source);
+                                 }
                              } catch (IOException e) {
                                  count[2]++;
                              }
@@ -11339,6 +11382,20 @@ jobs:
                          return;
                      }
                      dup.finish();
+                     // move: অ্যাপে সেভ হওয়ার পরেই আসল ফাইল মোছা হয়
+                     int kept = 0;
+                     if (zip) {
+                         // ZIP-এর সব ফাইল যোগ হলে তবেই পুরো ZIP মোছা হয়
+                         if (er != null || f.other || count[0] != f.pdfs.size() || !remove(uri)) {
+                             kept = 1;
+                         }
+                     } else {
+                         for (String id : moved) {
+                             if (!remove(DocumentsContract.buildDocumentUriUsingTree(uri, id))) {
+                                 kept++;
+                             }
+                         }
+                     }
                      pd.dismiss();
                      String m = Lang.t(Palette.bn(count[0]) + (count[0] == 1 ? " book added." : " books added."),
                              Palette.bn(count[0]) + " টি বই যোগ হয়েছে।");
@@ -11351,11 +11408,24 @@ jobs:
                      if (er != null) {
                          m += " " + er;
                      }
+                     if (kept > 0) {
+                         m += " " + (zip ? Lang.t("The ZIP file was kept on the phone.", "ZIP ফাইলটি ফোনেই রাখা হয়েছে।")
+                                 : Lang.t(Palette.bn(kept) + " original file(s) could not be removed.",
+                                         Palette.bn(kept) + " টির আসল ফাইল সরানো যায়নি।"));
+                     }
                      Jobs.result(m, count[2] > 0 || er != null ? Ui.WARN : Ui.OK);
                  });
              }).start();
          }
 
+         private boolean remove(Uri u) {
+             try {
+                 return DocumentsContract.deleteDocument(act.getContentResolver(), u);
+             } catch (Exception e) {
+                 return false;
+             }
+         }
+         
          private void one(Pdf p, InputStream in, long size, int at, int total, Placer placer,
                           ArrayList<Store.Book> made, int[] count, Ui.Prog pd) throws Exception {
              final String label = "(" + Palette.bn(at + 1) + "/" + Palette.bn(total) + ") " + p.title;
@@ -11398,6 +11468,9 @@ jobs:
                              final int pct = (int) (done * 15 / size);
                              act.runOnUiThread(() -> pd.set(label, pct));
                          }
+                     }
+                     if (size > 0 && out.length() != size) {
+                         throw new IOException("incomplete copy");
                      }
                  }
                  PageSizes.build(out, store.sizeFile(b.id),
@@ -11450,9 +11523,11 @@ jobs:
          /** সিস্টেমের ফোল্ডার বা ফাইল বাছাই। */
          static Intent picker(boolean zip) {
              if (!zip) {
-                 return new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                 return new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                         .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
              }
              Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+             i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
              i.addCategory(Intent.CATEGORY_OPENABLE);
              i.setType("*/*");
              i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/zip", "application/x-zip-compressed",
