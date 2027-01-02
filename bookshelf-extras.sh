@@ -743,7 +743,7 @@ View iconButton(Context c, int kind, String desc, View.OnClickListener l) {
 return iconButton(c, kind, text, desc, l);
 }
 
-/** একই বোতাম, তবে আইকনের রং নিজে বেছে দেওয়া যায় (এডিটের সবুজ ✓ আর লাল ✕)। */
+/** একই বোতাম, তবে আইকনের রং নিজে বেছে দেওয়া যায় (এডিটের সম্পন্ন আর লাল ✕)। */
 View iconButton(Context c, int kind, int iconColor, String desc, View.OnClickListener l) {
 FrameLayout f = new FrameLayout(c);
 f.setBackground(box(c, card, line, 12));
@@ -5228,6 +5228,17 @@ t.postDelayed(() -> t.animate().alpha(0f).translationY(dp(a, 24)).setDuration(25
     msg.setPadding(0, dp(a, 4), 0, dp(a, 14));
     sh.body.addView(msg);
     final android.widget.CheckBox box = new android.widget.CheckBox(a);
+    // ঘরে টিকের বদলে গোল; বাছা হলে সাদা ভরাট
+    android.graphics.drawable.StateListDrawable round = new android.graphics.drawable.StateListDrawable();
+    for (boolean on : new boolean[]{true, false}) {
+        android.graphics.drawable.GradientDrawable o = new android.graphics.drawable.GradientDrawable();
+        o.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        o.setSize(dp(a, 20), dp(a, 20));
+        o.setColor(on ? 0xFFFFFFFF : 0);
+        o.setStroke(dp(a, on && !p.dark ? 5 : 2), on ? p.text : p.sub);
+        round.addState(on ? new int[]{android.R.attr.state_checked} : new int[]{}, o);
+    }
+    box.setButtonDrawable(round);
     box.setText(Lang.t("Do the same for the rest", "বাকিগুলোর জন্যও একই"));
     box.setTextColor(p.sub);
     box.setPadding(dp(a, 6), dp(a, 8), 0, dp(a, 8));
@@ -5545,7 +5556,7 @@ row.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1f));
 if (single) {
     fitOneLine(t, 15, 11);
 }
-if (!bare && icon != IconView.BACK) {   // "ফিরে যান" সারিতে ডানের › থাকে না
+if (!bare && icon != IconView.BACK && icon != IconView.CANCELX) {   // "ফিরে যান" ও "বাতিল" সারিতে ডানের › থাকে না
     row.addView(txt(a, "›", 22, p.sub, false));
 }
 row.setOnClickListener(v -> {
@@ -6968,12 +6979,9 @@ final boolean on = sel.containsKey(n.id);
 FrameLayout mark = new FrameLayout(act);
 android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
 g.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-g.setColor(on ? pal.text : 0);
-g.setStroke(dp(2), on ? pal.text : pal.muted);
+g.setColor(on ? 0xFFFFFFFF : 0);
+g.setStroke(dp(on && !pal.dark ? 5 : 2), on ? pal.text : pal.muted);
 mark.setBackground(g);
-if (on) {
-mark.addView(new IconView(act, IconView.CHECK, pal.bg));
-}
 Runnable toggle = () -> {
 if (sel.remove(n.id) == null) {
 sel.put(n.id, n);
@@ -8164,7 +8172,7 @@ line(c, 0.85f, -0.15f, 0.4f, -0.05f);
 break;
 
 case CHECK:
-poly(c, false, -1.0f, 0.1f, -0.3f, 0.85f, 1.05f, -0.85f);
+dot(c, 0f, 0f, 1.1f);
 break;
 
 case INFO:
