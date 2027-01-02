@@ -6,8 +6,11 @@ name: Build Windows Desktop
 
 on:
   push:
+    paths:
+      - '.github/workflows/build-desktop.yml'
+      - 'manual.txt'
   workflow_dispatch:
-
+  
 permissions:
   contents: write
 
