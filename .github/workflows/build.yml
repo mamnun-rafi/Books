@@ -9153,7 +9153,7 @@ jobs:
      /** গুগল ড্রাইভের "Books" ফোল্ডার থেকে বই আনা ও সেখানে পাঠানো। */
      final class Drive {
      static final int REQ_ACCOUNT = 91;
-     private static final String SCOPE = "oauth2:https://www.googleapis.com/auth/drive";
+     private static final String SCOPE = "oauth2:https://www.googleapis.com/auth/drive.file";
      private static final String API = "https://www.googleapis.com/drive/v3/files";
      private static final String DIR = "application/vnd.google-apps.folder";
 
@@ -11657,6 +11657,10 @@ jobs:
      java-version: '17'
   - name: Decode signing key from secret
     run: echo "${{ secrets.BOOKSHELF_KEYSTORE_B64 }}" | base64 -d > app/bookshelf.p12
+  - name: Show SHA-1
+    env:
+     BOOKSHELF_STORE_PASSWORD: ${{ secrets.BOOKSHELF_STORE_PASSWORD }}
+    run: keytool -list -v -keystore app/bookshelf.p12 -storetype pkcs12 -storepass "$BOOKSHELF_STORE_PASSWORD" | grep SHA1
   - name: Prepare Android SDK
     run: |
      yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
