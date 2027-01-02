@@ -27,7 +27,7 @@ jobs:
      mkdir -p app/src/main/res/values
      mkdir -p app/src/main/res/values-night
      mkdir -p app/src/main/res/values-bn
-     cat > app/build.gradle <<'BOIGHOR_EOF'
+     cat > app/build.gradle <<'BOOKSHELF_EOF'
      plugins {
          id 'com.android.application'
      }
@@ -49,21 +49,24 @@ jobs:
 
          // স্থায়ী সই-চাবি: এতে পরের আপডেটগুলো পুরোনো অ্যাপের ওপরেই ইনস্টল হবে, বই মুছবে না
          signingConfigs {
-             boighor {
-                 storeFile file('boighor.p12')
+             bookshelf {
+                 storeFile file('bookshelf.p12')
                  storeType 'pkcs12'
-                 storePassword 'boighor123'
-                 keyAlias 'boighor'
-                 keyPassword 'boighor123'
+                 storePassword System.getenv('BOOKSHELF_STORE_PASSWORD')
+                 keyAlias System.getenv('BOOKSHELF_KEY_ALIAS')
+                 keyPassword System.getenv('BOOKSHELF_KEY_PASSWORD')
              }
          }
          // debug ও release দুটোই একই স্থায়ী চাবিতে সই হয় (Play Store-এর AAB-র জন্যও একই চাবি)
          buildTypes {
              debug {
-                 signingConfig signingConfigs.boighor
+                 signingConfig signingConfigs.bookshelf
              }
              release {
-                 signingConfig signingConfigs.boighor
+                 signingConfig signingConfigs.bookshelf
+                 minifyEnabled true
+                 shrinkResources true
+                 proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
              }
          }
 
@@ -81,8 +84,13 @@ jobs:
      tasks.withType(JavaCompile).configureEach {
          options.encoding = 'UTF-8'
      }
-     BOIGHOR_EOF
-     cat > app/src/main/AndroidManifest.xml <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/proguard-rules.pro <<'BOOKSHELF_EOF'
+     # ডিবাগ লগ ও স্ট্যাক ট্রেসের লাইন নম্বর রাখা হয়, যাতে mapping.txt দিয়ে ক্র্যাশ বোঝা যায়
+     -keepattributes SourceFile,LineNumberTable
+     -renamesourcefileattribute SourceFile
+     BOOKSHELF_EOF
+     cat > app/src/main/AndroidManifest.xml <<'BOOKSHELF_EOF'
      <?xml version="1.0" encoding="utf-8"?>
      <manifest xmlns:android="http://schemas.android.com/apk/res/android">
          <!-- বই বাছাইয়ে বিশেষ অনুমতি লাগে না (সিস্টেমের ফাইল-পিকার)। "ফোনে ডাউনলোড" শুধু পুরোনো Android (৯ বা নিচে) এ অনুমতি চায় -->
@@ -130,8 +138,8 @@ jobs:
                  android:grantUriPermissions="true" />
          </application>
      </manifest>
-     BOIGHOR_EOF
-     cat > app/src/main/java/com/boighor/app/Annotations.java <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/java/com/boighor/app/Annotations.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      import android.graphics.Path;
@@ -590,8 +598,8 @@ jobs:
      }
      }
      }
-     BOIGHOR_EOF
-     cat > app/src/main/java/com/boighor/app/IconView.java <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/java/com/boighor/app/IconView.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      import android.content.Context;
@@ -1086,8 +1094,8 @@ jobs:
      }
      }
      }
-     BOIGHOR_EOF
-     cat > app/src/main/java/com/boighor/app/Lang.java <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/java/com/boighor/app/Lang.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      import android.content.Context;
@@ -1128,8 +1136,8 @@ jobs:
      return bn ? bnText : en;
      }
      }
-     BOIGHOR_EOF
-     cat > app/src/main/java/com/boighor/app/MainActivity.java <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/java/com/boighor/app/MainActivity.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      import android.app.Activity;
@@ -2590,8 +2598,8 @@ jobs:
      }
      }
 
-     BOIGHOR_EOF
-     cat > app/src/main/java/com/boighor/app/PageSizes.java <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/java/com/boighor/app/PageSizes.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      import android.graphics.pdf.PdfRenderer;
@@ -2729,8 +2737,8 @@ jobs:
      }
      }
      }
-     BOIGHOR_EOF
-     cat > app/src/main/java/com/boighor/app/Palette.java <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/java/com/boighor/app/Palette.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      import android.app.Activity;
@@ -2894,8 +2902,8 @@ jobs:
      return b.toString();
      }
      }
-     BOIGHOR_EOF
-     cat > app/src/main/java/com/boighor/app/PdfView.java <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/java/com/boighor/app/PdfView.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      import android.animation.ValueAnimator;
@@ -4489,8 +4497,8 @@ jobs:
      return true;
      }
      }
-     BOIGHOR_EOF
-     cat > app/src/main/java/com/boighor/app/Permissions.java <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/java/com/boighor/app/Permissions.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      import android.app.Activity;
@@ -4529,8 +4537,8 @@ jobs:
      return perm;
      }
      }
-     BOIGHOR_EOF
-     cat > app/src/main/java/com/boighor/app/Reorder.java <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/java/com/boighor/app/Reorder.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      import android.os.Handler;
@@ -4809,8 +4817,8 @@ jobs:
      }
      }
 
-     BOIGHOR_EOF
-     cat > app/src/main/java/com/boighor/app/ReaderActivity.java <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/java/com/boighor/app/ReaderActivity.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      import android.app.Activity;
@@ -5523,8 +5531,8 @@ jobs:
      }
      }
      }
-     BOIGHOR_EOF
-     cat > app/src/main/java/com/boighor/app/SettingsActivity.java <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/java/com/boighor/app/SettingsActivity.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      import android.app.Activity;
@@ -6605,8 +6613,8 @@ jobs:
      return Palette.bn(tenths / 10L) + "." + Palette.bn(tenths % 10L) + Lang.t(" MB", " এমবি");
      }
      }
-     BOIGHOR_EOF
-     cat > app/src/main/java/com/boighor/app/Shapes.java <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/java/com/boighor/app/Shapes.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      /**
@@ -6691,8 +6699,8 @@ jobs:
      }
      }
      }
-     BOIGHOR_EOF
-     cat > app/src/main/java/com/boighor/app/Store.java <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/java/com/boighor/app/Store.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      import android.content.Context;
@@ -7619,8 +7627,8 @@ jobs:
      }
      }
 
-     BOIGHOR_EOF
-     cat > app/src/main/java/com/boighor/app/Ui.java <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/java/com/boighor/app/Ui.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      import android.animation.Animator;
@@ -8303,8 +8311,8 @@ jobs:
      }
      }
      }
-     BOIGHOR_EOF
-     cat > app/src/main/java/com/boighor/app/SplashView.java <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/java/com/boighor/app/SplashView.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      import android.animation.Animator;
@@ -8623,8 +8631,8 @@ jobs:
      p.setStrokeCap(Paint.Cap.BUTT);
      }
      }
-     BOIGHOR_EOF
-     cat > app/src/main/java/com/boighor/app/PageCache.java <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/java/com/boighor/app/PageCache.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      import android.content.Context;
@@ -8862,8 +8870,8 @@ jobs:
      }
      }
      }
-     BOIGHOR_EOF
-     cat > app/src/main/java/com/boighor/app/Drive.java <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/java/com/boighor/app/Drive.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      import android.accounts.Account;
@@ -9829,8 +9837,8 @@ jobs:
      return Palette.dp(act, v);
      }
      }
-     BOIGHOR_EOF
-     base64 -d > app/src/main/res/drawable-nodpi/ic_fg.jpg <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     base64 -d > app/src/main/res/drawable-nodpi/ic_fg.jpg <<'BOOKSHELF_EOF'
      /9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAICAgICAQICAgIDAgIDAwYEAwMDAwcFBQQGCAcJCAgH
      CAgJCg0LCQoMCggICw8LDA0ODg8OCQsQERAOEQ0ODg7/2wBDAQIDAwMDAwcEBAcOCQgJDg4ODg4O
      Dg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg7/wAARCAGwAbADAREA
@@ -10298,8 +10306,8 @@ jobs:
      gICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA
      gICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA
      gICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIP/2Q==
-     BOIGHOR_EOF
-     base64 -d > app/src/main/res/drawable-nodpi/ic_logo.png <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     base64 -d > app/src/main/res/drawable-nodpi/ic_logo.png <<'BOOKSHELF_EOF'
      iVBORw0KGgoAAAANSUhEUgAAAUAAAAD7CAMAAAAsNL2aAAACQFBMVEWkoJZvYVViU0qnpJw1Jxpm
      Y1qZk4xELSA3JBhGLiInGw9NGRdELSOhn6DEsKQ2Kh+BemmskW+DXjnc0s4/XFxYVDdhSzp7foF7
      gICScGyLalN+gHyAfoDDvsNybWF+gHaBbV2JiX/FwLPGw7YAAAAFBAT9/PUzNjcqKSkWFRRJSEc7
@@ -10706,8 +10714,8 @@ jobs:
      mvv9G8BsOvzljzfaKbqorZ7d+LJfPvDU928VAnvsz//y3voAGeFVD9zzEOvBnTbvMn388Y9//fLL
      v6tO+y1/mRf31wCQEd76/fd97esfp+eyV3/08nef5cpu6cS5vxg8fP4PI6UbcaSaJtkAAAAASUVO
      RK5CYII=
-     BOIGHOR_EOF
-     cat > app/src/main/java/com/boighor/app/Updater.java <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/java/com/boighor/app/Updater.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      import android.app.Activity;
@@ -10757,7 +10765,7 @@ jobs:
      }
      int code = Integer.parseInt(tag.substring(4)) + 100;
      int now = a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionCode;
-     return code > now ? REPO + "/releases/download/" + tag + "/app-debug.apk" : null;
+     return code > now ? REPO + "/releases/download/" + tag + "/app-release.apk" : null;
      }
 
      /** সেটিংসের Update সারির ডানে ছোট করে অবস্থা লেখে; কোনো মেসেজ দেখায় না। */
@@ -10875,8 +10883,8 @@ jobs:
      });
      }
      }
-     BOIGHOR_EOF
-     cat > app/src/main/java/com/boighor/app/InfoPage.java <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/java/com/boighor/app/InfoPage.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      import android.app.Activity;
@@ -10982,10 +10990,10 @@ jobs:
      return Palette.dp(a, v);
      }
      }
-     BOIGHOR_EOF
+     BOOKSHELF_EOF
      mkdir -p app/src/main/assets
      cp manual.txt app/src/main/assets/manual.txt
-     cat > app/src/main/java/com/boighor/app/ShareProvider.java <<'BOIGHOR_EOF'
+     cat > app/src/main/java/com/boighor/app/ShareProvider.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
      import android.content.ContentProvider;
@@ -11083,50 +11091,50 @@ jobs:
      return 0;
      }
      }
-     BOIGHOR_EOF
-     cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'BOOKSHELF_EOF'
      <?xml version="1.0" encoding="utf-8"?>
      <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
          <background android:drawable="@color/ic_bg" />
          <foreground android:drawable="@drawable/ic_fg" />
      </adaptive-icon>
-     BOIGHOR_EOF
-     cat > app/src/main/res/values-night/colors.xml <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/res/values-night/colors.xml <<'BOOKSHELF_EOF'
      <?xml version="1.0" encoding="utf-8"?>
      <resources>
          <color name="win_bg">#101113</color>
      </resources>
-     BOIGHOR_EOF
-     cat > app/src/main/res/values/colors.xml <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/res/values/colors.xml <<'BOOKSHELF_EOF'
      <?xml version="1.0" encoding="utf-8"?>
      <resources>
          <color name="ic_bg">#2E363A</color>
          <color name="win_bg">#F0F0EC</color>
      </resources>
-     BOIGHOR_EOF
+     BOOKSHELF_EOF
      mkdir -p app/src/main/res/anim
-     cat > app/src/main/res/anim/page_in.xml <<'BOIGHOR_EOF'
+     cat > app/src/main/res/anim/page_in.xml <<'BOOKSHELF_EOF'
      <?xml version="1.0" encoding="utf-8"?>
      <set xmlns:android="http://schemas.android.com/apk/res/android" android:duration="240">
          <alpha android:fromAlpha="0" android:toAlpha="1" />
          <translate android:fromXDelta="12%" android:toXDelta="0" />
      </set>
-     BOIGHOR_EOF
-     cat > app/src/main/res/anim/page_out.xml <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/res/anim/page_out.xml <<'BOOKSHELF_EOF'
      <?xml version="1.0" encoding="utf-8"?>
      <set xmlns:android="http://schemas.android.com/apk/res/android" android:duration="240">
          <alpha android:fromAlpha="1" android:toAlpha="0" />
          <translate android:fromXDelta="0" android:toXDelta="12%" />
      </set>
-     BOIGHOR_EOF
-     cat > app/src/main/res/anim/page_stay.xml <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/res/anim/page_stay.xml <<'BOOKSHELF_EOF'
      <?xml version="1.0" encoding="utf-8"?>
      <set xmlns:android="http://schemas.android.com/apk/res/android" android:duration="240">
          <alpha android:fromAlpha="1" android:toAlpha="1" />
          <translate android:fromXDelta="0" android:toXDelta="0" />
      </set>
-     BOIGHOR_EOF
-     cat > app/src/main/res/values/styles.xml <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/res/values/styles.xml <<'BOOKSHELF_EOF'
      <?xml version="1.0" encoding="utf-8"?>
      <resources>
          <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
@@ -11140,28 +11148,28 @@ jobs:
               <item name="android:activityCloseExitAnimation">@anim/page_out</item>
               </style>
           </resources>
-     BOIGHOR_EOF
-     cat > app/src/main/res/values/strings.xml <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/res/values/strings.xml <<'BOOKSHELF_EOF'
      <?xml version="1.0" encoding="utf-8"?>
      <resources>
          <string name="app_name">Book Shelf</string>
      </resources>
-     BOIGHOR_EOF
-     cat > app/src/main/res/values-bn/strings.xml <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > app/src/main/res/values-bn/strings.xml <<'BOOKSHELF_EOF'
      <?xml version="1.0" encoding="utf-8"?>
      <resources>
          <string name="app_name">Book Shelf</string>
      </resources>
-     BOIGHOR_EOF
-     cat > build.gradle <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > build.gradle <<'BOOKSHELF_EOF'
      plugins {
          id 'com.android.application' version '8.5.2' apply false
      }
-     BOIGHOR_EOF
-     cat > gradle.properties <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > gradle.properties <<'BOOKSHELF_EOF'
      org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
-     BOIGHOR_EOF
-     cat > settings.gradle <<'BOIGHOR_EOF'
+     BOOKSHELF_EOF
+     cat > settings.gradle <<'BOOKSHELF_EOF'
      pluginManagement {
          repositories {
              google()
@@ -11176,62 +11184,16 @@ jobs:
              mavenCentral()
          }
      }
-     rootProject.name = "Boighor"
+     rootProject.name = "bookshelf"
      include ':app'
-     BOIGHOR_EOF
-     base64 -d > app/boighor.p12 <<'BOIGHOR_EOF'
-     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
-     4QICJxA=
-     BOIGHOR_EOF
+     BOOKSHELF_EOF
 
   - uses: actions/setup-java@v5
     with:
      distribution: temurin
      java-version: '17'
+  - name: Decode signing key from secret
+    run: echo "${{ secrets.BOOKSHELF_KEYSTORE_B64 }}" | base64 -d > app/bookshelf.p12
   - name: Prepare Android SDK
     run: |
      yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
@@ -11239,16 +11201,28 @@ jobs:
   - uses: gradle/actions/setup-gradle@v4
     with:
      gradle-version: '8.7'
-  - name: Build debug APK
-    run: gradle assembleDebug --no-daemon
+  - name: Build release APK
+    env:
+     BOOKSHELF_STORE_PASSWORD: ${{ secrets.BOOKSHELF_STORE_PASSWORD }}
+     BOOKSHELF_KEY_ALIAS: ${{ secrets.BOOKSHELF_KEY_ALIAS }}
+     BOOKSHELF_KEY_PASSWORD: ${{ secrets.BOOKSHELF_KEY_PASSWORD }}
+    run: gradle assembleRelease --no-daemon
   - name: Build release bundle (AAB for Play Store beta)
     continue-on-error: true
+    env:
+     BOOKSHELF_STORE_PASSWORD: ${{ secrets.BOOKSHELF_STORE_PASSWORD }}
+     BOOKSHELF_KEY_ALIAS: ${{ secrets.BOOKSHELF_KEY_ALIAS }}
+     BOOKSHELF_KEY_PASSWORD: ${{ secrets.BOOKSHELF_KEY_PASSWORD }}
     run: gradle bundleRelease --no-daemon
+  - name: Keep mapping.txt for crash de-obfuscation
+    continue-on-error: true
+    run: cp app/build/outputs/mapping/release/mapping.txt mapping-${{ github.run_number }}.txt
   - name: Publish APK as a release
     uses: softprops/action-gh-release@v2
     with:
      tag_name: apk-${{ github.run_number }}
      name: Book Shelf APK ${{ github.run_number }}
      files: |
-       app/build/outputs/apk/debug/app-debug.apk
+       app/build/outputs/apk/release/app-release.apk
        app/build/outputs/bundle/release/app-release.aab
+       mapping-${{ github.run_number }}.txt
