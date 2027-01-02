@@ -8,6 +8,7 @@ Folder: tap to open. Back arrow: one step up.|ফোল্ডার: চাপ�
 =Hidden Actions|লুকানো কাজ
 Double-tap “Book Shelf”: Settings.|“Book Shelf” লেখায় দুইবার চাপ: Settings।
 Hold “New Category”: nested category or folder.|“নতুন বিভাগ” চেপে ধরা: নেস্টেড বিভাগ বা ফোল্ডার।
+Hold “Add Books”: Add Books Folder.|“বই যোগ করুন” চেপে ধরা: বইয়ের ফোল্ডার যোগ করুন।
 Hold a category or folder: rename, delete.|বিভাগ বা ফোল্ডার চেপে ধরা: নাম বদল, মোছা।
 Hold a book: rename, move, delete.|বই চেপে ধরা: নাম বদল, সরানো, মোছা।
 Swipe the list: next or previous category.|তালিকা বাঁয়ে-ডানে টানা: পরের বা আগের বিভাগ।
@@ -23,6 +24,19 @@ Update: tap, agree, Install, then Open. First time allow “Install unknown apps
 Mark books with the round sign; a category or folder sign marks all inside.|গোল চিহ্নে বই বাছুন; বিভাগ বা ফোল্ডারের চিহ্নে ভেতরের সব।
 To Phone: saves to Downloads. To Others: shares.|ফোনে: Downloads-এ রাখে। অন্যদের কাছে: শেয়ার করে।
 Drive: pick a saved account or Other, then import or export.|Drive: সেভ করা বা অন্য অ্যাকাউন্ট বেছে আনুন বা পাঠান।
+To Phone, choose: As Files (only PDFs) or As a ZIP (with folders).|ফোনে, বেছে নিন: ফাইল হিসেবে (শুধু PDF) বা ZIP হিসেবে (ফোল্ডারসহ)।
+To Others, choose: As a Folder (ZIP) or As Separate Files.|অন্যদের কাছে, বেছে নিন: ফোল্ডার আকারে (ZIP) বা আলাদা ফাইল হিসেবে।
+Only ZIP and Drive keep categories and folders.|বিভাগ ও ফোল্ডারের সাজানো থাকে শুধু ZIP ও Drive-এ।
+=Add Books Folder|বইয়ের ফোল্ডার যোগ করুন
+＋ → hold “Add Books” → Add Books Folder → Choose Folder or Choose ZIP File.|＋ → “বই যোগ করুন” চেপে ধরুন → বইয়ের ফোল্ডার যোগ করুন → ফোল্ডার বাছুন বা ZIP ফাইল বাছুন।
+Inner folders become categories and folders, in number order. The ZIP opens by itself.|ভেতরের ফোল্ডার অনুযায়ী বিভাগ ও ফোল্ডার হয়, সংখ্যার ক্রমে। ZIP নিজে থেকেই খোলে।
+For your own folders, choose Nested Category or Folder if asked.|নিজের বানানো ফোল্ডারে জিজ্ঞেস করলে নেস্টেড বিভাগ বা ফোল্ডার বাছুন।
+Our ZIP and Drive exports return as they were. Do not edit or delete bookshelf-info.txt.|আমাদের ZIP ও Drive এক্সপোর্ট আগের মতোই ফেরে। bookshelf-info.txt বদলাবেন বা মুছবেন না।
+Android does not allow choosing the Download folder itself; choose a folder inside it.|Android সরাসরি Download ফোল্ডার বাছতে দেয় না; ভেতরের ফোল্ডার বাছুন।
+Books already in the same place are not added twice.|একই জায়গায় থাকা বই দুইবার যোগ হয় না।
+=Background Work|ব্যাকগ্রাউন্ডে কাজ
+Adding, exporting and Drive work go on after you leave the app. The notification shows progress.|বই যোগ, এক্সপোর্ট ও Drive-এর কাজ অ্যাপ থেকে বের হলেও চলে। নোটিফিকেশনে অগ্রগতি দেখা যায়।
+Press Back or Home to leave; open the app again to see the result. ✕ cancels the work.|বের হতে Back বা Home চাপুন; ফলাফল দেখতে আবার অ্যাপ খুলুন। ✕ চাপলে কাজ বাতিল হয়।
 =Reading Tools|পড়ার টুল
 Tap the page number to jump. Drag the right-side handle to scroll fast.|পৃষ্ঠা নম্বর চেপে যেকোনো পাতায় যান। ডান পাশের হাতল টেনে দ্রুত স্ক্রল।
 Two fingers zoom and move. Double-tap zooms with Hand.|দুই আঙুলে জুম ও সরানো। Hand টুলে দুইবার চাপে জুম।
@@ -37,6 +51,8 @@ Deleting a category or folder sends all its books to Trash.|বিভাগ ব�
 Delete in Trash is permanent; Undo lasts only a few seconds.|ট্র্যাশ থেকে মোছা চিরতরে; Undo থাকে মাত্র কয়েক সেকেন্ড।
 Holding Delete in the tool panel clears the whole page.|টুল প্যানেলে মুছুন চেপে ধরলে পুরো পৃষ্ঠার দাগ মোছে।
 Drive import needs a folder named “Books”.|Drive থেকে আনতে “Books” নামের ফোল্ডার লাগে।
+Closing the app from recent apps or a battery saver may stop background work.|Recent থেকে অ্যাপ কেটে দিলে বা ব্যাটারি সেভারে ব্যাকগ্রাউন্ডের কাজ থামতে পারে।
+Empty categories and folders, drawings and reading position are not exported.|খালি বিভাগ ও ফোল্ডার, দাগ আর পড়ার অবস্থান এক্সপোর্ট হয় না।
 #Privacy|প্রাইভেসি
 =Your Data|আপনার তথ্য
 Books and drawings are stored inside the app on your phone.|বই ও দাগ ফোনে অ্যাপের ভেতরে থাকে।
@@ -46,6 +62,7 @@ Saved Google account emails stay on your phone.|সেভ করা গুগল
 GitHub: update check when Settings opens, and download.|GitHub: Settings খুললে আপডেট খোঁজা ও নামানো।
 Google Drive: only when you use it. Access covers your whole Drive; the app uses it for books.|Google Drive: শুধু ব্যবহার করলে। অনুমতি পুরো Drive-এর; অ্যাপ বইয়ের কাজে ব্যবহার করে।
 Storage: saving exports. Install: app updates.|Storage: এক্সপোর্ট সেভ। Install: অ্যাপ আপডেট।
+Notifications: progress of background work. Battery: keeps the work running while the screen is off.|নোটিফিকেশন: ব্যাকগ্রাউন্ড কাজের অগ্রগতি। ব্যাটারি: পর্দা বন্ধ থাকলেও কাজ চালু রাখা।
 #Terms|শর্তাবলি
 =Terms of Use|ব্যবহারের শর্ত
 Add and share only books you have the right to use.|যে বই ব্যবহারের অধিকার আছে শুধু তা-ই যোগ ও শেয়ার করুন।
