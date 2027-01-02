@@ -10727,7 +10727,7 @@ jobs:
 
      /** GitHub Release থেকে অ্যাপ আপডেট করে। */
      final class Updater {
-     private static final String API = "https://api.github.com/repos/mamnun-rafi/Books/releases?per_page=100";
+     private static final String REPO = "https://github.com/mamnun-rafi/Books";
      private static boolean busy = false;
 
      private static HttpURLConnection open(String url) throws Exception {
@@ -10741,33 +10741,23 @@ jobs:
      return c;
      }
 
-     /** নতুন ভার্সন থাকলে তার লিংক, না থাকলে null। */
+     /** নতুন ভার্সন থাকলে তার লিংক, না থাকলে null। API ব্যবহার করে না, তাই API-র সীমা লাগে না। */
      private static String latest(Activity a) throws Exception {
-     String json;
-     try (Scanner in = new Scanner(open(API).getInputStream(), "UTF-8")) {
-     json = in.useDelimiter("\\A").next();
-     }
-     JSONArray all = new JSONArray(json);
-     int best = 0;
-     String link = null;
-     for (int i = 0; i < all.length(); i++) {
-     JSONObject r = all.getJSONObject(i);
-     String tag = r.optString("tag_name");
-     if (!tag.matches("apk-[0-9]+") || r.optBoolean("draft")) {
-     continue;
+     HttpURLConnection c = (HttpURLConnection) new URL(REPO + "/releases/latest").openConnection();
+     c.setConnectTimeout(15000);
+     c.setReadTimeout(30000);
+     c.setInstanceFollowRedirects(false);
+     c.setRequestProperty("User-Agent", "BookShelf");
+     int status = c.getResponseCode();
+     String to = c.getHeaderField("Location");
+     c.disconnect();
+     String tag = to == null ? "" : to.substring(to.lastIndexOf('/') + 1);
+     if (!tag.matches("apk-[0-9]+")) {
+     throw new java.io.IOException("HTTP " + status);
      }
      int code = Integer.parseInt(tag.substring(4)) + 100;
-     JSONArray files = r.getJSONArray("assets");
-     for (int j = 0; j < files.length(); j++) {
-     JSONObject f = files.getJSONObject(j);
-     if (code > best && f.optString("name").equals("app-debug.apk")) {
-     best = code;
-     link = f.getString("browser_download_url");
-     }
-     }
-     }
      int now = a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionCode;
-     return best > now ? link : null;
+     return code > now ? REPO + "/releases/download/" + tag + "/app-debug.apk" : null;
      }
 
      /** সেটিংসের Update সারির ডানে ছোট করে অবস্থা লেখে; কোনো মেসেজ দেখায় না। */
