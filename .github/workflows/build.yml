@@ -11214,9 +11214,6 @@ jobs:
      BOOKSHELF_KEY_ALIAS: ${{ secrets.BOOKSHELF_KEY_ALIAS }}
      BOOKSHELF_KEY_PASSWORD: ${{ secrets.BOOKSHELF_KEY_PASSWORD }}
     run: gradle bundleRelease --no-daemon
-  - name: Keep mapping.txt for crash de-obfuscation
-    continue-on-error: true
-    run: cp app/build/outputs/mapping/release/mapping.txt mapping-${{ github.run_number }}.txt
   - name: Publish APK as a release
     uses: softprops/action-gh-release@v2
     with:
@@ -11225,4 +11222,3 @@ jobs:
      files: |
        app/build/outputs/apk/release/app-release.apk
        app/build/outputs/bundle/release/app-release.aab
-       mapping-${{ github.run_number }}.txt
