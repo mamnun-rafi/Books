@@ -1812,9 +1812,13 @@ jobs:
      }
      }
      }
-     if (same != null && !dup.replace(name)) {
+     final int choice = same != null ? dup.ask(name) : Dup.REPLACE;
+     if (choice == Dup.SKIP) {
      skipped++;
      continue;
+     }
+     if (choice == Dup.BOTH) {
+         same = null;   // পুরোনোটি থাকবে, নতুনটিও যোগ হবে
      }
      final Store.Book b = store.newBook(name, cat, folder);
      made.add(b);
@@ -1839,7 +1843,7 @@ jobs:
      final String msg = warmHead + Palette.bn(done) + "/" + Palette.bn(total);
      runOnUiThread(() -> pd.set(msg, shown));
      }, pd.cancel);
-     if (inBatch) {
+     if (inBatch && same != null) {
      added.remove(same);
      store.deleteForever(same);
      } else if (same != null) {
@@ -7685,7 +7689,8 @@ jobs:
          private final Activity act;
          private final Store store;
          private final Ui.Prog pd;
-         private volatile Boolean all;
+         static final int SKIP = 0, REPLACE = 1, BOTH = 2;
+         private volatile Integer all;
          private final ArrayList<Store.Book[]> swaps = new ArrayList<Store.Book[]>();
 
          Dup(Activity a, Store s, Ui.Prog p) {
@@ -7694,15 +7699,15 @@ jobs:
              pd = p;
          }
 
-         /** true = রিপ্লেস। শুধু পেছনের থ্রেড থেকে ডাকতে হবে। */
-         boolean replace(final String title) {
+         /** SKIP, REPLACE বা BOTH। শুধু পেছনের থ্রেড থেকে ডাকতে হবে। */
+         int ask(final String title) {
              if (all != null) {
                  return all;
              }
              final CountDownLatch l = new CountDownLatch(1);
-             final boolean[] yes = {false};
+             final int[] pick = {SKIP};
              act.runOnUiThread(() -> Jobs.whenVisible(a -> Ui.askDuplicate(a, Palette.load(a), title, (r, forAll) -> {
-                 yes[0] = r;
+                 pick[0] = r;
                  if (forAll) {
                      all = r;
                  }
@@ -7711,13 +7716,13 @@ jobs:
              try {
                  while (!l.await(300, TimeUnit.MILLISECONDS)) {
                      if (pd.cancel.get()) {
-                         return false;
+                         return SKIP;
                      }
                  }
              } catch (InterruptedException e) {
-                 return false;
+                 return SKIP;
              }
-             return yes[0];
+             return pick[0];
          }
 
          void swap(Store.Book old, Store.Book fresh) {
@@ -8155,29 +8160,50 @@ jobs:
      // =====================================================================
 
           static void askDuplicate(Activity a, Palette p, String name,
-             final java.util.function.BiConsumer<Boolean, Boolean> pick) {
+             final java.util.function.BiConsumer<Integer, Boolean> pick) {
          Shell sh = shell(a, p, IconView.WARN, p.text, Lang.t("Same name found", "একই নাম পাওয়া গেছে"));
-         sh.body.addView(txt(a, Lang.t("“" + name + "” is already here. Replacing moves the old one to Trash.",
-                 "“" + name + "” আগে থেকেই আছে। রিপ্লেস করলে পুরোনোটি ট্র্যাশে যাবে।"), 15, p.sub, false));
+         // বিস্ময়সূচক চিহ্নের জায়গায় ডুপ্লিকেট আইকন (থিমের রঙে)
+         byte[] png = android.util.Base64.decode(Icons.DUPLICATE, android.util.Base64.DEFAULT);
+         android.widget.ImageView icon = new android.widget.ImageView(a);
+         icon.setImageBitmap(android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length));
+         icon.setColorFilter(p.text);
+         LinearLayout head = (LinearLayout) sh.root.getChildAt(0);
+         android.view.ViewGroup.LayoutParams size = head.getChildAt(0).getLayoutParams();
+         head.removeViewAt(0);
+         head.addView(icon, 0, size);
+         TextView msg = txt(a, Lang.t("“" + name + "” is already here. Do you want to keep this book?",
+                 "“" + name + "” আগে থেকেই আছে। বইটি কী করবেন?"), 15, p.sub, false);
+         msg.setLineSpacing(0f, 1.25f);
+         msg.setPadding(0, dp(a, 4), 0, dp(a, 14));
+         sh.body.addView(msg);
          final android.widget.CheckBox box = new android.widget.CheckBox(a);
          box.setText(Lang.t("Do the same for the rest", "বাকিগুলোর জন্যও একই"));
          box.setTextColor(p.sub);
+         box.setPadding(dp(a, 6), dp(a, 8), 0, dp(a, 8));
          sh.body.addView(box);
          final Dialog d = make(a, sh.root, false);
-         TextView no = outline(a, p, Lang.t("Cancel", "ক্যানসেল"));
-         no.setOnClickListener(v -> {
-             d.dismiss();
-             pick.accept(false, box.isChecked());
-         });
-         TextView yes = solid(a, p, Lang.t("Replace", "রিপ্লেস"), false);
-         yes.setOnClickListener(v -> {
-             d.dismiss();
-             pick.accept(true, box.isChecked());
-         });
-         sh.body.addView(no);
-         sh.body.addView(yes);
+         TextView[] b = {
+                 solid(a, p, Lang.t("Replace", "রিপ্লেস"), false),
+                 outline(a, p, Lang.t("Keep both", "দুটোই রাখুন")),
+                 outline(a, p, Lang.t("Don't add", "যোগ নয়"))};
+         final int[] value = {Dup.REPLACE, Dup.BOTH, Dup.SKIP};
+         LinearLayout row = new LinearLayout(a);
+         row.setPadding(0, dp(a, 18), 0, 0);
+         for (int i = 0; i < b.length; i++) {
+             final int v = value[i];
+             b[i].setTextSize(13);
+             b[i].setPadding(dp(a, 4), dp(a, 12), dp(a, 4), dp(a, 12));
+             b[i].setOnClickListener(x -> {
+                 d.dismiss();
+                 pick.accept(v, box.isChecked());
+             });
+             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, MATCH, 1f);
+             lp.leftMargin = i == 0 ? 0 : dp(a, 8);
+             row.addView(b[i], lp);
+         }
+         sh.body.addView(row);
          d.show();
-     }
+         }
 
      private static Dialog make(Activity a, final View content, boolean cancelable) {
      Dialog d = new Dialog(a);
@@ -9912,7 +9938,11 @@ jobs:
      }
      }
      });
-     if (have[0] && !dup.replace(title)) {
+     final int choice = have[0] ? dup.ask(title) : Dup.REPLACE;
+     if (choice == Dup.BOTH) {
+         old[0] = null;
+     }
+     if (choice == Dup.SKIP) {
      skip++;
      continue;
      }
@@ -11344,7 +11374,11 @@ jobs:
                      }
                  }
              });
-             if (have[0] && !dup.replace(p.title)) {
+             final int choice = have[0] ? dup.ask(p.title) : Dup.REPLACE;
+             if (choice == Dup.BOTH) {
+                 old[0] = null;
+             }
+             if (choice == Dup.SKIP) {
                  count[1]++;
                  return;
              }
