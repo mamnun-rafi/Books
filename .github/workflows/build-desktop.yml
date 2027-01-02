@@ -6,6 +6,11 @@ name: Build Windows Desktop
 
 on:
   push:
+      paths:
+      - '.github/workflows/build-desktop.yml'
+      - 'manual.txt'
+      - 'bookshelf-images.sh'
+      - 'bookshelf-icons.sh'
   workflow_dispatch:
 
 permissions:
