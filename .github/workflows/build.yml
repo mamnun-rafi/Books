@@ -325,6 +325,7 @@ jobs:
      }
      splashing = false;
      showNotice();
+     checkDailyUpdate();
      });
      }
      }
@@ -346,7 +347,72 @@ jobs:
      start();
      }
      showNotice();
+     checkDailyUpdate();
      }
+
+     private boolean checkingUpdate = false;   // একসাথে দুইবার যেন না খোঁজে
+
+     /** নোটিফিকেশন প্যানেল থেকে ইন্টারনেট চালু করে ফিরলেও আবার চেষ্টা হয়। */
+     @Override
+     public void onWindowFocusChanged(boolean focused) {
+         super.onWindowFocusChanged(focused);
+         if (focused && pal != null) {
+             checkDailyUpdate();
+         }
+     }
+
+     /** দিনে একবারই আপডেট খোঁজে (ইন্টারনেট না পেলে পরে আবার চেষ্টা); কোনো সার্ভিস বা টাইমার চলে না। */
+     private void checkDailyUpdate() {
+         if (!homeBuilt || splashing || isFinishing() || (notice != null && notice.isShowing())) {
+             return;
+         }
+         java.util.Calendar c = java.util.Calendar.getInstance();
+         final int today = c.get(java.util.Calendar.YEAR) * 1000 + c.get(java.util.Calendar.DAY_OF_YEAR);
+         android.content.SharedPreferences sp = getSharedPreferences("boighor_ui", MODE_PRIVATE);
+         if (checkingUpdate || sp.getInt("update_day", 0) == today) {
+             return;
+         }
+         checkingUpdate = true;
+         new Thread(() -> {
+             boolean reached = false;   // সার্ভার থেকে উত্তর পাওয়া গেছে কিনা
+             boolean newer = false;
+             try {
+                 // শুধু সর্বশেষ রিলিজের ঠিকানা পড়ে, কিছু ডাউনলোড করে না
+                 java.net.HttpURLConnection h = (java.net.HttpURLConnection)
+                         new java.net.URL("https://github.com/mamnun-rafi/Books/releases/latest").openConnection();
+                 h.setConnectTimeout(10000);
+                 h.setReadTimeout(10000);
+                 h.setInstanceFollowRedirects(false);
+                 h.setRequestProperty("User-Agent", "BookShelf");
+                 String to = h.getHeaderField("Location");
+                 h.disconnect();
+                 String tag = to == null ? "" : to.substring(to.lastIndexOf('/') + 1);
+                 if (tag.matches("apk-[0-9]+")) {
+                     newer = Integer.parseInt(tag.substring(4)) + 100
+                             > getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+                     reached = true;
+                 }
+             } catch (Exception e) {
+                 // ইন্টারনেট না থাকলে চুপচাপ থাকে; দিনটি গোনা হয় না
+             }
+             final boolean ok = reached;
+             final boolean update = newer;
+             runOnUiThread(() -> {
+                 checkingUpdate = false;
+                 if (!ok || isFinishing() || isDestroyed()) {
+                     return;
+                 }
+                 sp.edit().putInt("update_day", today).apply();
+                 if (update) {
+                     Ui.confirm(this, pal, IconView.DOWNLOAD, Lang.t("Update Available", "আপডেট অ্যাভেইলেবল"),
+                             Lang.t("A new version is ready.", "নতুন ভার্সন এসেছে।"),
+                             Lang.t("Update", "আপডেট"), Lang.t("Later", "পরে"), false,
+                             () -> Updater.check(this, pal));
+                 }
+             });
+         }).start();
+     }
+
 
      /** নতুন ইনস্টল বা আপডেটের পর প্রথমবার ডেভেলপারের মেসেজ (প্রতি ভার্সনে একবার)। */
      private void showNotice() {
@@ -537,7 +603,8 @@ jobs:
      @Override
      public boolean onDoubleTap(MotionEvent e) {
      if (!editing) {
-     startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+     startActivity(new Intent(MainActivity.this, SettingsActivity.class)
+             .putExtra("cat", sel).putExtra("folder", curFolder));   // ড্রাইভের আলাদা ফাইল এখানে আসবে
      }
      return true;
      }
@@ -2038,6 +2105,8 @@ jobs:
      which -> {
      if (which == 0) {
      drive = new Drive(this, pal, store);
+     drive.toCat = getIntent().getStringExtra("cat");
+     drive.toFolder = getIntent().getStringExtra("folder");
      drive.start(() -> drive.browse());
      } else {
      if (!dlDrive) {
