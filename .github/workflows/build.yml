@@ -2224,7 +2224,11 @@ jobs:
      final String head = "(" + Palette.bn(i + 1) + "/" + Palette.bn(uris.size()) + ") " + name;
      final Store.Book b = store.newBook(name, cat, folder);
      made.add(b);
-     runOnUiThread(() -> pd.set(head, 0));
+     final int at = i;
+     runOnUiThread(() -> {
+     pd.item(at, uris.size());
+     pd.set(head, 0);
+     });
      File out = new File(b.file);
      if (copy(u, out, pd, head)) {
      // দ্বিতীয় ধাপ: পৃষ্ঠার মাপ মেপে ফাইলে রাখা
@@ -6141,7 +6145,10 @@ jobs:
      final int idx = i;
      final Store.Book b = list.get(i);
      final int total = list.size();
-     runOnUiThread(() -> pd.set(b.title, idx * 100 / total));
+     runOnUiThread(() -> {
+     pd.item(idx, total);
+     pd.set(b.title, 0);
+     });
      if (saveToDownloads(b)) {
      ok++;
      } else {
@@ -6230,9 +6237,19 @@ jobs:
      try (java.io.InputStream in = new java.io.FileInputStream(src); java.io.OutputStream o = os) {
      byte[] buf = new byte[256 * 1024];
      int r;
+     long done = 0;
+     int last = -1;
      while ((r = in.read(buf)) > 0) {
      savePd.check();
      o.write(buf, 0, r);
+     done += r;
+     final int part = (int) (done * 100 / Math.max(1L, src.length()));
+     if (part != last) {
+     last = part;
+     final String title = b.title;
+     final Ui.Prog bar = savePd;
+     runOnUiThread(() -> bar.set(title, part));
+     }
      }
      }
      return true;
@@ -7770,6 +7787,11 @@ jobs:
      lp.bottomMargin = dp(a, 96);
      lp.leftMargin = dp(a, 24);
      lp.rightMargin = dp(a, 24);
+     android.view.View old = host.findViewWithTag("toast");
+     if (old != null) {
+     host.removeView(old);
+     }
+     t.setTag("toast");
      host.addView(t, lp);
 
      t.setAlpha(0f);
@@ -8095,13 +8117,41 @@ jobs:
      }
 
      /** শুধু UI থ্রেড থেকে ডাকতে হবে। */
+     TextView eta;
+     private int index = 0, count = 1;
+     private long start = 0;
+
+     /** i নম্বর ফাইল (০ থেকে), মোট n টি। শুধু UI থ্রেড থেকে। */
+     void item(int i, int n) {
+     index = i;
+     count = Math.max(1, n);
+     }
+
      void set(String m, int percent) {
      if (cancel.get()) {
      return;
      }
+     int all = percent;
+     if (count > 1) {
+     all = (index * 100 + percent) / count;
+     int nl = m.indexOf('\n');
+     String own = "  " + Palette.bn(percent) + "%";
+     m = nl < 0 ? m + own : m.substring(0, nl) + own + m.substring(nl);
+     }
      msg.setText(m);
-     pct.setText(Palette.bn(percent) + "%");
-     bar.setValue(percent / 100f);
+     pct.setText(Palette.bn(all) + "%");
+     bar.setValue(all / 100f);
+     long now = android.os.SystemClock.elapsedRealtime();
+     if (start == 0) {
+     start = now;
+     }
+     if (all >= 2 && all < 100 && now - start > 2000) {
+     long sec = (now - start) * (100 - all) / all / 1000 + 1;
+     eta.setText(sec < 60 ? Palette.bn(sec) + Lang.t(" sec left", " সেকেন্ড বাকি")
+     : Palette.bn((sec + 59) / 60) + Lang.t(" min left", " মিনিট বাকি"));
+     } else {
+     eta.setText("");
+     }
      }
 
      void dismiss() {
@@ -8119,6 +8169,10 @@ jobs:
      m.setPadding(0, dp(a, 4), 0, dp(a, 16));
      sh.body.addView(m);
      BarView bar = new BarView(a, p.line, mainFill(p));
+     TextView left = txt(a, "", 12, p.sub, false);
+     left.setGravity(Gravity.END);
+     left.setPadding(0, 0, 0, dp(a, 4));
+     sh.body.addView(left, new LinearLayout.LayoutParams(MATCH, WRAP));
      sh.body.addView(bar, new LinearLayout.LayoutParams(MATCH, dp(a, 10)));
      TextView pc = txt(a, Palette.bn(0) + "%", 16, p.body, false);
      pc.setGravity(Gravity.END);
@@ -8134,6 +8188,7 @@ jobs:
      Dialog d = make(a, wrap, false);
      d.show();
      final Prog pg = new Prog(d, m, pc, bar);
+     pg.eta = left;
      x.setOnClickListener(v -> confirm(a, p, IconView.CANCELX, Lang.t("Cancel?", "বাতিল করবেন?"),
      Lang.t("Are you sure? All progress will be undone.", "আপনি কি নিশ্চিত? এ পর্যন্ত যা হয়েছে সব বাদ হয়ে আগের অবস্থায় ফিরে যাবে।"),
      Lang.t("Yes", "হ্যাঁ, নিশ্চিত"), Lang.t("No", "না"), true, () -> {
@@ -9232,7 +9287,11 @@ jobs:
      pd.check();
      final Store.Book b = books.get(i);
      final String label = "(" + Palette.bn(i + 1) + "/" + Palette.bn(books.size()) + ") " + b.title;
-     act.runOnUiThread(() -> pd.set(label, 0));
+     final int at = i;
+     act.runOnUiThread(() -> {
+     pd.item(at, books.size());
+     pd.set(label, 0);
+     });
      try {
      String parent = top.id;
      for (String[] step : paths.get(i)) {
@@ -9685,8 +9744,10 @@ jobs:
      ? n.name.substring(0, n.name.length() - 4) : n.name;
      final String label = "(" + Palette.bn(++i) + "/" + Palette.bn(files.size()) + ") " + title;
      final boolean[] have = {false};
+     final int fileNo = i - 1;
      ui(() -> {
-     pd.set(label, 0);
+     pd.item(fileNo, files.size());
+                 pd.set(label, 0);
      String[] at = place(n, false);
      if (at != null) {
      for (Store.Book b : store.books) {
@@ -10733,7 +10794,9 @@ jobs:
      Ui.toast(a, p, Lang.t("Checking for updates…", "আপডেট খোঁজা হচ্ছে…"), Ui.INFO);
      new Thread(() -> {
      try {
+     final long start = System.currentTimeMillis();
      final String url = latest(a);
+     Thread.sleep(Math.max(0, 1200 - (System.currentTimeMillis() - start)));
      final boolean newer = url != null;
      a.runOnUiThread(() -> {
      busy = false;
@@ -10759,7 +10822,8 @@ jobs:
 
      private static void download(final Activity a, final Palette p, final String url) {
      busy = true;
-     final Ui.Prog pd = Ui.progress(a, p, Lang.t("Downloading Update", "আপডেট নামছে"));
+     final Ui.Prog pd = Ui.progress(a, p, Lang.t("Updating", "আপডেট হচ্ছে"));
+     pd.set(Lang.t("Updating…", "আপডেট হচ্ছে…"), 0);
      new Thread(() -> {
      File dir = new File(a.getFilesDir(), "boighor/update");
      dir.mkdirs();
@@ -10778,7 +10842,7 @@ jobs:
      final int pc = total > 0 ? (int) (got * 100 / total) : 0;
      if (pc != last) {
      last = pc;
-     a.runOnUiThread(() -> pd.set(Lang.t("Downloading…", "ডাউনলোড হচ্ছে…"), pc));
+     a.runOnUiThread(() -> pd.set(Lang.t("Updating…", "আপডেট হচ্ছে…"), pc));
      }
      }
      }
@@ -10798,7 +10862,7 @@ jobs:
      } else {
      apk.delete();
      if (!pd.cancel.get()) {
-     Ui.toast(a, p, Lang.t("Download failed.", "ডাউনলোড হয়নি।"), Ui.WARN);
+     Ui.toast(a, p, Lang.t("Update failed.", "আপডেট হয়নি।"), Ui.WARN);
      }
      }
      });
@@ -10806,7 +10870,7 @@ jobs:
      }
 
      private static void askInstall(final Activity a, final Palette p, final File apk) {
-     Ui.confirm(a, p, IconView.CHECK, Lang.t("Update Downloaded", "আপডেট নেমেছে"),
+     Ui.confirm(a, p, IconView.CHECK, Lang.t("Update Ready", "আপডেট প্রস্তুত"),
      Lang.t("Tap Install to finish.", "শেষ করতে ইনস্টল চাপুন।"),
      Lang.t("Install", "ইনস্টল"), Lang.t("Cancel", "থাক"), false, () -> {
      if (Build.VERSION.SDK_INT >= 26 && !a.getPackageManager().canRequestPackageInstalls()) {
@@ -11194,7 +11258,7 @@ jobs:
     uses: softprops/action-gh-release@v2
     with:
      tag_name: apk-${{ github.run_number }}
-     name: Boighor APK ${{ github.run_number }}
+     name: Book Shelf APK ${{ github.run_number }}
      files: |
        app/build/outputs/apk/debug/app-debug.apk
        app/build/outputs/bundle/release/app-release.aab
