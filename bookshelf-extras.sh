@@ -7144,18 +7144,6 @@ bad++;
 error = e.getMessage();
 }
 }
-if (!chosen.isEmpty()) {
-    // বাছা প্রতিটি বিভাগ/ফোল্ডার তৈরি হয়, ভিতরের সবকিছু অন্য জায়গায় সরানো হলেও
-    ui(() -> {
-        FolderPlan.Info top = f.infos.get("");
-        if (top == null || !"root".equals(top.kind)) {
-            placer.place(FolderPlan.place(f.picked, new ArrayList<String>(), f.infos, chosen, loose), true);
-        }
-        for (ArrayList<String[]> steps : chosen.values()) {
-            placer.place(steps, true);
-        }
-    });
-}
 ui(() -> placer.arrangeCats());
 } catch (Exception e) {
 error = String.valueOf(e.getMessage());
