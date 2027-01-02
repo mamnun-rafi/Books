@@ -6243,6 +6243,10 @@ private Placer placer;
 /** ড্রাইভের ফোল্ডার id -> তার নির্দেশনা-ফাইল (bookshelf-info.txt)। */
 private final HashMap<String, FolderPlan.Info> infos = new HashMap<String, FolderPlan.Info>();
 
+// ইমপোর্ট শুরুর সময় অ্যাপে যে বিভাগ ও ফোল্ডার খোলা ছিল
+String toCat;
+String toFolder;
+
 Drive(Activity a, Palette p, Store s) {
 act = a;
 pal = p;
@@ -7044,6 +7048,14 @@ placer = new Placer(store);
 infos.clear();
 final ArrayList<Store.Book> made = new ArrayList<Store.Book>();
      final Dup dup = new Dup(act, store, pd);
+// শুধু ফাইল বাছা হলে (কোনো ফোল্ডার নয়) সেগুলো খোলা বিভাগ বা ফোল্ডারেই যায়
+boolean onlyFiles = true;
+for (Node n : picked) {
+onlyFiles &= !n.dir;
+}
+final boolean here = onlyFiles && toCat != null && store.cat(toCat) != null;
+Store.Folder open = here && toFolder != null ? store.folder(toFolder) : null;
+final String[] current = here ? new String[]{toCat, open != null && open.cat.equals(toCat) ? open.id : ""} : null;
 new Thread(() -> {
 int ok = 0;
 int skip = 0;
@@ -7083,7 +7095,7 @@ final int fileNo = i - 1;
 ui(() -> {
 pd.item(fileNo, files.size());
             pd.set(label, 0);
-String[] at = placer.place(steps(n), false);
+String[] at = here ? current : placer.place(steps(n), false);
 if (at != null) {
 for (Store.Book b : store.books) {
 if (!b.trashed && b.cat.equals(at[0]) && b.folder.equals(at[1]) && b.title.equals(title)) {
@@ -7123,7 +7135,7 @@ ui(() -> {
 if (pd.cancel.get()) {
 return;
 }
-String[] at = placer.place(steps(n), true);
+String[] at = here ? current : placer.place(steps(n), true);
 b.cat = at[0];
 b.folder = at[1];
 ArrayList<Store.Book> one = new ArrayList<Store.Book>();
@@ -7132,7 +7144,7 @@ store.addImported(one);
 if (old[0] != null) {
 dup.swap(old[0], b);
 }
-if (n.ord >= 0) {
+if (!here && n.ord >= 0) {
 b.ord = n.ord;
 store.save();
 }
