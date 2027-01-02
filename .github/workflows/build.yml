@@ -1642,7 +1642,7 @@ jobs:
      ArrayList<String> names = new ArrayList<String>();
      ArrayList<Integer> icons = new ArrayList<Integer>();
      ArrayList<Runnable> acts = new ArrayList<Runnable>();
-     names.add(c.name + Lang.t(" (this category)", " (এই বিভাগ)"));
+     names.add(c.name + Lang.t("    (This Category)", "    (এই বিভাগ)"));
      icons.add(IconView.FOLDER);
      acts.add(() -> cb.picked(c.id, ""));
      for (final Store.Cat k : kids) {
@@ -1671,7 +1671,7 @@ jobs:
      ArrayList<String> names = new ArrayList<String>();
      ArrayList<Integer> icons = new ArrayList<Integer>();
      ArrayList<Runnable> acts = new ArrayList<Runnable>();
-     names.add(f.name + Lang.t(" (this folder)", " (এই ফোল্ডার)"));
+     names.add(f.name + Lang.t("    (This Folder)", "    (এই ফোল্ডার)"));
      icons.add(IconView.FOLDER);
      acts.add(() -> cb.picked(f.cat, f.id));
      for (final Store.Folder k : subs) {
@@ -6377,7 +6377,7 @@ jobs:
      ArrayList<String> names = new ArrayList<String>();
      ArrayList<Integer> icons = new ArrayList<Integer>();
      ArrayList<Runnable> acts = new ArrayList<Runnable>();
-     names.add(c.name + Lang.t(" (this category)", " (এই বিভাগ)"));
+     names.add(c.name + Lang.t("    (This Category)", "    (এই বিভাগ)"));
      icons.add(IconView.FOLDER);
      acts.add(() -> {
      store.sortPage(c.id, "", mode);
@@ -6418,7 +6418,7 @@ jobs:
      ArrayList<String> names = new ArrayList<String>();
      ArrayList<Integer> icons = new ArrayList<Integer>();
      ArrayList<Runnable> acts = new ArrayList<Runnable>();
-     names.add(f.name + Lang.t(" (this folder)", " (এই ফোল্ডার)"));
+     names.add(f.name + Lang.t("    (This Folder)", "    (এই ফোল্ডার)"));
      icons.add(IconView.FOLDER);
      acts.add(() -> {
      store.sortPage(f.cat, f.id, mode);
@@ -8120,16 +8120,29 @@ jobs:
      pendingUndo.run();
      }
      final FrameLayout host = a.findViewById(android.R.id.content);
+     // দুটি আলাদা বার্তা: ওপরে "হয়ে গেছে" (দ্রুত মিলিয়ে যায়), নিচে Undo (আগের মতোই ৬ সেকেন্ড)
      final LinearLayout t = new LinearLayout(a);
      t.setOrientation(LinearLayout.VERTICAL);
      t.setGravity(Gravity.CENTER_HORIZONTAL);
-     t.setPadding(dp(a, 20), dp(a, 12), dp(a, 20), dp(a, 4));
-     t.setBackground(fill(p.text, dp(a, 22)));
-     t.setElevation(dp(a, 8));
-     t.addView(txt(a, msg, 14, p.bg, false), new LinearLayout.LayoutParams(WRAP, WRAP));
+     final LinearLayout done = new LinearLayout(a);
+     done.setGravity(Gravity.CENTER_VERTICAL);
+     done.setPadding(dp(a, 12), dp(a, 8), dp(a, 18), dp(a, 8));
+     done.setBackground(fill(p.text, dp(a, 26)));
+     done.setElevation(dp(a, 8));
+     done.addView(new IconView(a, IconView.CHECK, p.bg), new LinearLayout.LayoutParams(dp(a, 24), dp(a, 24)));
+     TextView m = txt(a, msg, 14, p.bg, false);
+     m.setPadding(dp(a, 8), 0, 0, 0);
+     done.addView(m, new LinearLayout.LayoutParams(WRAP, WRAP));
+     t.addView(done, new LinearLayout.LayoutParams(WRAP, WRAP));
      TextView u = txt(a, Lang.t("By mistake? Undo", "ভুলে হয়েছে? Undo"), 15, p.bg, true);
-     u.setPadding(dp(a, 16), dp(a, 10), dp(a, 16), dp(a, 10));
-     t.addView(u, new LinearLayout.LayoutParams(WRAP, WRAP));
+     u.setPadding(dp(a, 20), dp(a, 12), dp(a, 20), dp(a, 12));
+     u.setBackground(fill(p.text, dp(a, 22)));
+     u.setElevation(dp(a, 8));
+     LinearLayout.LayoutParams ul = new LinearLayout.LayoutParams(WRAP, WRAP);
+     ul.topMargin = dp(a, 10);
+     t.addView(u, ul);
+     done.postDelayed(() -> done.animate().alpha(0f).setDuration(200)
+             .withEndAction(() -> done.setVisibility(View.INVISIBLE)).start(), 1500);
      FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(WRAP, WRAP,
      Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
      lp.bottomMargin = dp(a, 96);
