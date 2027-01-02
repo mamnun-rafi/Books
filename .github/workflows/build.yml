@@ -722,6 +722,8 @@ jobs:
      private String sel = "";          // এখন খোলা বিভাগের id; ফাঁকা = কোনো বিভাগই নেই
      private String pendingCat = "";   // নতুন বই যে বিভাগে যাবে
      private boolean homeBuilt = false;
+     private boolean splashing = false;   // স্প্ল্যাশ চলার সময় true (শেষ হলে তবেই ডেভেলপারের মেসেজ)
+     private android.app.Dialog notice;   // ডেভেলপারের মেসেজের বাক্স
      private boolean bnAtStart = false;   // তৈরির সময় কোন ভাষা ছিল (সেটিংসে ভাষা বদলালে ধরার জন্য)
      private LinearLayout rowsBox;     // বিভাগের সারিগুলো (ওপরে মূল বিভাগ, নিচে নেস্টেড বিভাগ)
      private LinearLayout listBox;     // বইয়ের তালিকা
@@ -772,11 +774,14 @@ jobs:
      if (savedInstanceState == null && homeBuilt) {
      final SplashView splash = new SplashView(this, pal.homeBg);
      addContentView(splash, new ViewGroup.LayoutParams(MATCH, MATCH));
+     splashing = true;
      splash.play(() -> {
      ViewGroup parent = (ViewGroup) splash.getParent();
      if (parent != null) {
      parent.removeView(splash);
      }
+     splashing = false;
+     showNotice();
      });
      }
      }
@@ -797,6 +802,25 @@ jobs:
      } else {
      start();
      }
+     showNotice();
+     }
+
+     /** নতুন ইনস্টল বা আপডেটের পর প্রথমবার ডেভেলপারের মেসেজ (প্রতি ভার্সনে একবার)। */
+     private void showNotice() {
+     if (!homeBuilt || splashing || isFinishing() || (notice != null && notice.isShowing())) {
+     return;
+     }
+     final int now;
+     try {
+     now = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+     } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+     return;
+     }
+     if (getSharedPreferences("boighor_ui", MODE_PRIVATE).getInt("notice_ver", 0) == now) {
+     return;
+     }
+     notice = Ui.notice(this, pal, () ->
+     getSharedPreferences("boighor_ui", MODE_PRIVATE).edit().putInt("notice_ver", now).apply());
      }
 
      /** সেটিংস থেকে "এডিট" চাপলে চালু থাকা হোম পেজেই এডিট অবস্থা শুরু হয়। */
@@ -1690,6 +1714,7 @@ jobs:
      for (int i = 0; i < ic.length; i++) {
      ic[i] = icons.get(i);
      }
+     Ui.oneLine = true;
      Ui.choose(this, pal, IconView.FOLDER, title, names.toArray(new String[0]), ic, idx -> acts.get(idx).run());
      }
 
@@ -2157,6 +2182,8 @@ jobs:
      LinearLayout acts = new LinearLayout(this);
      TextView move = Ui.button(this, pal, Lang.t("Move To Another Category", "অন্য বিভাগে নিন"), 0);
      move.setOnClickListener(v -> moveSelected());
+     move.setPadding(dp(8), dp(11), dp(8), dp(11));
+     Ui.fitOneLine(move, 13, 10);
      TextView del = Ui.button(this, pal, Lang.t("Delete", "মুছুন"), 2);
      del.setOnClickListener(v -> deleteSelected());
      LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, WRAP, 2f);
@@ -5754,6 +5781,7 @@ jobs:
      showDownload(false);
      });
      allBtn.setOnLongClickListener(v -> {
+     Ui.noArrow = true;
      Ui.choose(this, pal, IconView.CHECK, Lang.t("Select All", "সব বাছুন"),
      new String[]{Lang.t("Select Only Books", "শুধু বই বাছুন")},
      new int[]{IconView.BOOK},
@@ -8113,6 +8141,34 @@ jobs:
      // =====================================================================
 
      private static Runnable pendingUndo;
+
+     /** পরের একটি choose() বাক্সের জন্য: সারির লেখা এক লাইনে / তীর চিহ্ন ছাড়া। */
+     static boolean oneLine;
+     static boolean noArrow;
+
+     /** লেখাটি এক লাইনে রাখে; না ধরলে অক্ষর একটু ছোট করে। */
+     static void fitOneLine(final TextView t, float maxSp, final float minSp) {
+         t.setSingleLine(true);
+         t.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+         t.setTextSize(maxSp);
+         t.addOnLayoutChangeListener((v, l, top, r, b, ol, ot, or, ob) -> {
+             int room = r - l - t.getPaddingLeft() - t.getPaddingRight();
+             if (room <= 0) {
+                 return;
+             }
+             float min = minSp * t.getResources().getDisplayMetrics().scaledDensity;
+             android.text.TextPaint paint = new android.text.TextPaint(t.getPaint());
+             float size = t.getTextSize();
+             while (size > min && paint.measureText(t.getText().toString()) > room) {
+                 size -= 1f;
+                 paint.setTextSize(size);
+             }
+             if (size < t.getTextSize()) {
+                 final float use = size;
+                 t.post(() -> t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, use));
+             }
+         });
+     }
      
      /** বার্তার নিচে "Undo"। সময় পেরোলে (বা নতুন Undo বার্তা এলে) expire একবার চলে। */
      static void undoToast(Activity a, Palette p, String msg, Runnable undo, Runnable expire) {
@@ -8134,7 +8190,7 @@ jobs:
      m.setPadding(dp(a, 8), 0, 0, 0);
      done.addView(m, new LinearLayout.LayoutParams(WRAP, WRAP));
      t.addView(done, new LinearLayout.LayoutParams(WRAP, WRAP));
-     TextView u = txt(a, Lang.t("By mistake? Undo", "ভুলে হয়েছে? Undo"), 15, p.bg, true);
+     TextView u = txt(a, Lang.t("By mistake? Undo", "ভুলে হয়েছে? Undo"), 15, p.bg, false);
      u.setPadding(dp(a, 20), dp(a, 12), dp(a, 20), dp(a, 12));
      u.setBackground(fill(p.text, dp(a, 22)));
      u.setElevation(dp(a, 8));
@@ -8149,13 +8205,19 @@ jobs:
      host.addView(t, lp);
      fadeIn(t);
      final boolean[] over = {false};
+     // যাওয়ার সময় আস্তে করে মিলিয়ে নিচে নেমে যায়
+     final Runnable away = () -> {
+         t.animate().cancel();
+         t.animate().alpha(0f).translationY(dp(a, 28)).setDuration(280)
+                 .withEndAction(() -> host.removeView(t)).start();
+     };
      final Runnable end = () -> {
      if (over[0]) {
      return;
      }
      over[0] = true;
      pendingUndo = null;
-     host.removeView(t);
+     away.run();
      expire.run();
      };
      pendingUndo = end;
@@ -8166,7 +8228,7 @@ jobs:
      }
      over[0] = true;
      pendingUndo = null;
-     host.removeView(t);
+     away.run();
      undo.run();
      });
      }
@@ -8370,6 +8432,55 @@ jobs:
      return b;
      }
 
+     /** ডেভেলপারের মেসেজ। OK বা লিংক চাপলে বাক্স বন্ধ হয় ও seen চলে; লিংকে Privacy & Manual খোলে, সেখান থেকে ফিরলে হোম। */
+     static Dialog notice(final Activity a, final Palette p, final Runnable seen) {
+     Shell sh = shell(a, p, IconView.INFO, p.title, Lang.t("Developer's Request", "ডেভেলপারের রিকোয়েস্ট"));
+     // আইকনের জায়গায় ছোট গোল বিন্দু
+     LinearLayout head = (LinearLayout) sh.root.getChildAt(0);
+     head.removeViewAt(0);
+     FrameLayout slot = new FrameLayout(a);
+     View dot = new View(a);
+     GradientDrawable round = new GradientDrawable();
+     round.setShape(GradientDrawable.OVAL);
+     round.setColor(p.title);
+     dot.setBackground(round);
+     slot.addView(dot, new FrameLayout.LayoutParams(dp(a, 8), dp(a, 8), Gravity.CENTER));
+     head.addView(slot, 0, new LinearLayout.LayoutParams(dp(a, 15), dp(a, 30)));
+
+     TextView msg = txt(a, Lang.t("If you have not read the manual and privacy yet, please read the privacy and manual.",
+     "যদি আপনি এখনো ম্যানুয়াল এবং প্রাইভেসি না পড়ে থাকেন, তাহলে প্রাইভেসি এবং ম্যানুয়াল পড়ে নিন।"), 15, p.body, false);
+     msg.setLineSpacing(0f, 1.25f);
+     msg.setPadding(0, dp(a, 4), 0, 0);
+     sh.body.addView(msg);
+
+     final Dialog d = make(a, sh.root, false);
+
+     TextView link = txt(a, "Privacy & Manual", 15, p.title, true);
+     link.setPaintFlags(link.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
+     link.setPadding(0, dp(a, 22), 0, dp(a, 10));
+     link.setOnClickListener(v -> {
+     d.dismiss();
+     seen.run();
+     InfoPage.show(a, p);
+     });
+     sh.body.addView(link, new LinearLayout.LayoutParams(WRAP, WRAP));
+
+     TextView ok = solid(a, p, "OK", false);
+     ok.setPadding(0, 0, 0, 0);
+     ok.setOnClickListener(v -> {
+     d.dismiss();
+     seen.run();
+     });
+     // ছবির বোতামের (96×44dp) চেয়ে ঠিক ১ পিক্সেল ছোট
+     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(a, 96) - 1, dp(a, 44) - 1);
+     lp.gravity = Gravity.END;
+     lp.topMargin = dp(a, 12);
+     lp.bottomMargin = dp(a, 2);
+     sh.body.addView(ok, lp);
+     d.show();
+     return d;
+     }
+
      // =====================================================================
      // ৪) নিশ্চিতকরণ (strong = true মানে মোছার কাজ, তাই লাল)
      // =====================================================================
@@ -8475,6 +8586,10 @@ jobs:
      static void choose(Activity a, Palette p, int headIcon, String title, String[] items, int[] icons,
      final Consumer<Integer> pick, final int longIdx, final Runnable onLong,
      final int holdCount, final java.util.function.BiConsumer<Integer, Dialog> hold) {
+     final boolean single = oneLine;
+     final boolean bare = noArrow;
+     oneLine = false;
+     noArrow = false;
      Shell sh = shell(a, p, headIcon, p.text, title);
      final Dialog d = make(a, sh.root, true);
      LinearLayout list = new LinearLayout(a);
@@ -8495,7 +8610,12 @@ jobs:
      TextView t = txt(a, items[i], 16, color, false);
      t.setPadding(dp(a, 12), 0, dp(a, 8), 0);
      row.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1f));
-     row.addView(txt(a, "›", 22, p.sub, false));
+     if (single) {
+         fitOneLine(t, 15, 11);
+     }
+     if (!bare) {
+         row.addView(txt(a, "›", 22, p.sub, false));
+     }
      row.setOnClickListener(v -> {
      d.dismiss();
      pick.accept(idx);
@@ -9153,7 +9273,7 @@ jobs:
      /** গুগল ড্রাইভের "Books" ফোল্ডার থেকে বই আনা ও সেখানে পাঠানো। */
      final class Drive {
      static final int REQ_ACCOUNT = 91;
-     private static final String SCOPE = "oauth2:https://www.googleapis.com/auth/drive.file";
+     private static final String SCOPE = "oauth2:https://www.googleapis.com/auth/drive";
      private static final String API = "https://www.googleapis.com/drive/v3/files";
      private static final String DIR = "application/vnd.google-apps.folder";
 
@@ -10723,11 +10843,11 @@ jobs:
           * @param picked      বাছা ফোল্ডারের নাম
           * @param dirs        বাছা ফোল্ডার থেকে ফাইল পর্যন্ত ফোল্ডারের নামগুলো
           * @param infos       পথ ("" = বাছা ফোল্ডার, "a/b") -> নির্দেশনা-ফাইল
-          * @param subAsFolder নির্দেশনা না থাকলে ভিতরের ফোল্ডার "ফোল্ডার" হবে (নইলে নেস্টেড বিভাগ)
+          * @param asFolder    ব্যবহারকারী যে পথগুলোকে "ফোল্ডার" বেছেছেন (বাকিগুলো নেস্টেড বিভাগ)
           * @param loose       বিভাগ ছাড়া বই যে বিভাগে যাবে
           */
          static ArrayList<String[]> place(String picked, List<String> dirs, Map<String, Info> infos,
-                                          boolean subAsFolder, String loose) {
+                                          java.util.Set<String> asFolder, String loose) {
              ArrayList<String[]> steps = new ArrayList<String[]>();
              boolean inFolder = false;
              String path = "";
@@ -10751,7 +10871,7 @@ jobs:
                  } else if (in != null && !in.kind.isEmpty()) {
                      folder = "folder".equals(in.kind);
                  } else {
-                     folder = subAsFolder;
+                     folder = asFolder.contains(path);
                  }
                  inFolder = folder;
                  steps.add(new String[]{name, folder ? "folder" : "", String.valueOf(in == null ? -1 : in.ord)});
@@ -11203,16 +11323,14 @@ jobs:
                          } else if (f.pdfs.isEmpty()) {
                              pd.dismiss();
                              Jobs.result(Lang.t("No PDF found there.", "ওখানে কোনো PDF পাওয়া যায়নি।"), Ui.WARN);
-                         } else if (needsChoice(f)) {
-                             pd.dismiss();
-                             Jobs.whenVisible(a -> Ui.choose(a, Palette.load(a), IconView.FOLDER,
-                                     Lang.t("Inner folders become", "ভিতরের ফোল্ডার কী হবে"),
-                                     new String[]{Lang.t("Nested Category", "নেস্টেড বিভাগ"), Lang.t("Folder", "ফোল্ডার")},
-                                     new int[]{IconView.FOLDER, IconView.FOLDER},
-                                     which -> add(uri, zip, f, which == 1,
-                                             Ui.job(a, Palette.load(a), Lang.t("Adding books", "বই যোগ হচ্ছে")))));
                          } else {
-                             add(uri, zip, f, false, pd);
+                             final ArrayList<List<String>> ask = toAsk(f);
+                             if (ask.isEmpty()) {
+                                 add(uri, zip, f, new java.util.HashSet<String>(), pd);
+                             } else {
+                                 pd.dismiss();
+                                 askFolder(uri, zip, f, ask, 0, new java.util.HashSet<String>());
+                             }
                          }
                      });
                  } catch (Exception e) {
@@ -11228,20 +11346,71 @@ jobs:
              }).start();
          }
 
-         /** কোনো ভিতরের ফোল্ডারে নির্দেশনা না থাকলে ব্যবহারকারীকে জিজ্ঞেস করতে হয়। */
-         private boolean needsChoice(Found f) {
+         /** যেসব ভিতরের ফোল্ডারে নির্দেশনা নেই, সেগুলোর তালিকা (বাইরেরটি আগে, তারপর ভিতরেরগুলো)। */
+         private ArrayList<List<String>> toAsk(Found f) {
+             java.util.LinkedHashMap<String, List<String>> all = new java.util.LinkedHashMap<String, List<String>>();
              for (Pdf p : f.pdfs) {
-                 String path = "";
-                 for (int i = 0; i < p.dirs.size(); i++) {
-                     path = path.isEmpty() ? p.dirs.get(i) : path + "/" + p.dirs.get(i);
-                     if (!f.infos.containsKey(path)) {
-                         return true;
+                 for (int i = 1; i <= p.dirs.size(); i++) {
+                     FolderPlan.Info own = f.infos.get(join(p.dirs.subList(0, i)));
+                     FolderPlan.Info up = f.infos.get(join(p.dirs.subList(0, i - 1)));
+                     boolean known = own != null && !own.kind.isEmpty();
+                     boolean top = up != null && "root".equals(up.kind);   // এটি সবসময় বিভাগ
+                     if (!known && !top) {
+                         all.put(join(p.dirs.subList(0, i)), new ArrayList<String>(p.dirs.subList(0, i)));
                      }
+                 }
+             }
+             ArrayList<List<String>> r = new ArrayList<List<String>>(all.values());
+             Collections.sort(r, (x, y) -> {
+                 for (int i = 0; i < Math.min(x.size(), y.size()); i++) {
+                     if (!x.get(i).equals(y.get(i))) {
+                         int c = FolderPlan.natural(x.get(i), y.get(i));
+                         return c != 0 ? c : x.get(i).compareTo(y.get(i));
+                     }
+                 }
+                 return Integer.compare(x.size(), y.size());
+             });
+             return r;
+         }
+
+         /** ফোল্ডারের ভিতরে বিভাগ থাকতে পারে না, তাই বাইরেরটি ফোল্ডার হলে ভিতরেরগুলো জিজ্ঞেস করা হয় না। */
+         private boolean insideFolder(Found f, List<String> dirs, java.util.Set<String> asFolder) {
+             for (int i = 1; i < dirs.size(); i++) {
+                 String path = join(dirs.subList(0, i));
+                 FolderPlan.Info in = f.infos.get(path);
+                 if (asFolder.contains(path) || (in != null && "folder".equals(in.kind))) {
+                     return true;
                  }
              }
              return false;
          }
 
+         /** প্রতিটি ভিতরের ফোল্ডারের জন্য একবার করে জিজ্ঞেস করে, সব শেষে বই যোগ করে। */
+         private void askFolder(final Uri uri, final boolean zip, final Found f, final ArrayList<List<String>> ask,
+                                int from, final java.util.Set<String> asFolder) {
+             int at = from;
+             while (at < ask.size() && insideFolder(f, ask.get(at), asFolder)) {
+                 at++;
+             }
+             if (at >= ask.size()) {
+                 Jobs.whenVisible(a -> add(uri, zip, f, asFolder,
+                         Ui.job(a, Palette.load(a), Lang.t("Adding books", "বই যোগ হচ্ছে"))));
+                 return;
+             }
+             final int now = at;
+             final List<String> dirs = ask.get(now);
+             final String shown = android.text.TextUtils.join(" › ", dirs);
+             Jobs.whenVisible(a -> Ui.choose(a, Palette.load(a), IconView.FOLDER,
+                     Lang.t("Add “" + shown + "” as", "“" + shown + "” কী হিসেবে যুক্ত হবে?"),
+                     new String[]{Lang.t("Nested Category", "নেস্টেড বিভাগ"), Lang.t("Nested Folder", "নেস্টেড ফোল্ডার")},
+                     new int[]{IconView.FOLDER, IconView.FOLDER},
+                     which -> {
+                         if (which == 1) {
+                             asFolder.add(join(dirs));
+                         }
+                         askFolder(uri, zip, f, ask, now + 1, asFolder);
+                     }));
+         }
          // ------------------------------------------------------------ পড়া
 
          private static String readText(InputStream in) throws IOException {
@@ -11379,10 +11548,11 @@ jobs:
 
          // ------------------------------------------------------------ যোগ করা
 
-         private void add(final Uri uri, final boolean zip, final Found f, boolean subAsFolder, final Ui.Prog pd) {
+         private void add(final Uri uri, final boolean zip, final Found f, final java.util.Set<String> asFolder,
+                          final Ui.Prog pd) {
              String loose = Lang.t("Others", "অন্যান্য");
              for (Pdf p : f.pdfs) {
-                 p.steps = FolderPlan.place(f.picked, p.dirs, f.infos, subAsFolder, loose);
+                 p.steps = FolderPlan.place(f.picked, p.dirs, f.infos, asFolder, loose);
                  FolderPlan.Info in = f.infos.get(join(p.dirs));
                  p.title = in == null ? null : in.titles.get(p.name);
                  if (p.title == null) {
@@ -11657,10 +11827,6 @@ jobs:
      java-version: '17'
   - name: Decode signing key from secret
     run: echo "${{ secrets.BOOKSHELF_KEYSTORE_B64 }}" | base64 -d > app/bookshelf.p12
-  - name: Show SHA-1
-    env:
-     BOOKSHELF_STORE_PASSWORD: ${{ secrets.BOOKSHELF_STORE_PASSWORD }}
-    run: keytool -list -v -keystore app/bookshelf.p12 -storetype pkcs12 -storepass "$BOOKSHELF_STORE_PASSWORD" | grep SHA1
   - name: Prepare Android SDK
     run: |
      yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
