@@ -238,7 +238,7 @@ jobs:
      * (থিম বদলানোর অপশন এখন শুধু সেটিংসে আছে।)
      *
      * ফোল্ডার: বিভাগের ভিতরে তৈরি হয়, তালিকায় বইয়ের মতোই দেখায়; চাপলে ভিতরে আরেকটি পাতা খোলে (সেখানে বই ও আরও ফোল্ডার)।
-     * এডিট: সেটিংস → এডিট চাপলে এই পাতাতেই ＋ এর জায়গায় ✓ ও ✕ আসে; বই, ফোল্ডার ও বিভাগ চেপে ধরে টেনে সাজানো যায়,
+     * এডিট: সেটিংস → এডিট চাপলে এই পাতাতেই ＋ এর জায়গায় সম্পন্ন ও ✕ আসে; বই, ফোল্ডার ও বিভাগ চেপে ধরে টেনে সাজানো যায়,
      *       আর "সিলেক্ট" চেপে অনেক বই একসাথে অন্য বিভাগে নেওয়া বা মোছা যায়।
      *
      * সূচি:  ১) শুরু ও অনুমতি   ২) পর্দা সাজানো   ৩) ＋ মেনু ও বইয়ের মেনু   ৪) বই বাছাই ও কপি
@@ -554,7 +554,7 @@ jobs:
      root.setBackgroundColor(pal.homeBg);
      root.setFitsSystemWindows(true);
 
-     // ওপরের লাইন: লোগো ও নাম (দুবার ট্যাপে সেটিংস) | ＋ বোতাম (এডিটে ✓ ও ✕) — ভিতরের জিনিস renderHead()-এ
+     // ওপরের লাইন: লোগো ও নাম (দুবার ট্যাপে সেটিংস) | ＋ বোতাম (এডিটে সম্পন্ন ও ✕) — ভিতরের জিনিস renderHead()-এ
      head = new LinearLayout(this);
      head.setGravity(Gravity.CENTER_VERTICAL);
      head.setPadding(dp(20), dp(14), dp(16), dp(6));
@@ -1715,11 +1715,9 @@ jobs:
      renderEditBar();
      }
 
-     /** সিলেক্টের গোল চিহ্ন (ডান পাশে); ভিতরের ✓ বাছা হলে দেখা যায়। */
+     /** সিলেক্টের গোল চিহ্ন (ডান পাশে); বাছা হলে সাদা ভরাট। */
      private View pickMark() {
      FrameLayout m = new FrameLayout(this);
-     m.addView(new IconView(this, IconView.CHECK, pal.dark ? pal.bg : pal.onAccent),
-     new FrameLayout.LayoutParams(MATCH, MATCH));
      return m;
      }
 
@@ -1729,7 +1727,7 @@ jobs:
      return lp;
      }
 
-     /** বাছা বইয়ের সারিতে মোটা রেখা আর ভরা গোল ✓; না বাছা হলে সাধারণ চেহারা ও ফাঁকা গোল। */
+     /** বাছা বইয়ের সারিতে মোটা রেখা আর সাদা ভরা গোল; না বাছা হলে সাধারণ চেহারা ও ফাঁকা গোল। */
      private void paintPick(View row, boolean on) {
      int hi = pal.dark ? pal.text : pal.accent;
      GradientDrawable box = new GradientDrawable();
@@ -1742,10 +1740,9 @@ jobs:
      View mark = g.getChildAt(1);
      GradientDrawable ring = new GradientDrawable();
      ring.setShape(GradientDrawable.OVAL);
-     ring.setColor(on ? hi : 0);
-     ring.setStroke(dp(2), on ? hi : pal.muted);
+     ring.setColor(on ? 0xFFFFFFFF : 0);
+     ring.setStroke(dp(on && !pal.dark ? 5 : 2), on ? hi : pal.muted);   // হালকা থিমে সাদা যেন চোখে পড়ে
      mark.setBackground(ring);
-     ((ViewGroup) mark).getChildAt(0).setVisibility(on ? View.VISIBLE : View.INVISIBLE);
      }
 
      /** এই পাতার সব বই বাছা হয়েছে কিনা (বই না থাকলে false)। */
@@ -2286,9 +2283,7 @@ jobs:
      row.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1f));
 
      final FrameLayout mark = new FrameLayout(this);
-     final IconView tick = new IconView(this, IconView.CHECK, pal.bg);
-     mark.addView(tick, new FrameLayout.LayoutParams(MATCH, MATCH));
-     dlPaint(mark, tick, books);
+     dlPaint(mark, books);
      FrameLayout hit = new FrameLayout(this);        // ছোট গোলের চারপাশে বড় চাপার জায়গা
      hit.addView(mark, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
      hit.setOnClickListener(v -> {
@@ -2300,7 +2295,7 @@ jobs:
      dlSel.add(b.id);
      }
      }
-     dlPaint(mark, tick, books);
+     dlPaint(mark, books);
      dlRefreshBar();
      if (open != null) {
      showDownload(false);   // ভিতরের চিহ্নও ঠিক রাখতে
@@ -2327,8 +2322,8 @@ jobs:
      return r;
      }
 
-     /** সব বাছা = ভরাট + ✓; কিছু বাছা = আধা ভরাট; কিছুই না = শুধু গোল রেখা। */
-     private void dlPaint(View mark, IconView tick, ArrayList<Store.Book> books) {
+     /** সব বাছা = সাদা ভরাট; কিছু বাছা = আধা ভরাট; কিছুই না = শুধু গোল রেখা। */
+     private void dlPaint(View mark, ArrayList<Store.Book> books) {
      int n = 0;
      for (Store.Book b : books) {
      if (dlSel.contains(b.id)) {
@@ -2338,10 +2333,9 @@ jobs:
      boolean all = n > 0 && n == books.size();
      android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
      g.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-     g.setColor(all ? pal.text : (n > 0 ? pal.muted : 0));
-     g.setStroke(dp(2), n > 0 ? pal.text : pal.muted);
+     g.setColor(all ? 0xFFFFFFFF : (n > 0 ? pal.muted : 0));
+     g.setStroke(dp(all && !pal.dark ? 5 : 2), n > 0 ? pal.text : pal.muted);
      mark.setBackground(g);
-     tick.setVisibility(all ? View.VISIBLE : View.INVISIBLE);
      }
 
      /** একটি বিভাগ ও তার সব নেস্টেড বিভাগের (ফোল্ডারসহ) সব বই। */
@@ -2980,7 +2974,7 @@ jobs:
      body.addView(languageRow("বাংলা", Lang.BN, Lang.bn));
      }
 
-     /** একটি ভাষার সারি; বাছা ভাষায় ✓ চিহ্ন। চাপলে ভাষা বদলে পুরো অ্যাপ নতুন ভাষায় সাজে। */
+     /** একটি ভাষার সারি; বাছা ভাষায় সাদা গোল। চাপলে ভাষা বদলে পুরো অ্যাপ নতুন ভাষায় সাজে। */
      private View languageRow(String label, final String code, boolean chosen) {
      LinearLayout row = new LinearLayout(this);
      row.setGravity(Gravity.CENTER_VERTICAL);
@@ -2988,7 +2982,13 @@ jobs:
      row.setBackground(pal.box(this, pal.card, chosen ? pal.text : pal.line, 14));
      row.addView(Palette.tv(this, label, 16, pal.title, true), new LinearLayout.LayoutParams(0, WRAP, 1f));
      if (chosen) {
-     row.addView(Palette.tv(this, "✓", 18, pal.body, false));
+     View dot = new View(this);
+     android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
+     d.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+     d.setColor(0xFFFFFFFF);
+     d.setStroke(dp(pal.dark ? 2 : 5), pal.text);
+     dot.setBackground(d);
+     row.addView(dot, new LinearLayout.LayoutParams(dp(20), dp(20)));
      }
      row.setOnClickListener(v -> {
      Lang.set(this, code);
@@ -3123,12 +3123,9 @@ jobs:
      android.widget.FrameLayout mark = new android.widget.FrameLayout(this);
      android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
      g.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-     g.setColor(on ? pal.text : 0);
-     g.setStroke(dp(2), on ? pal.text : pal.muted);
+     g.setColor(on ? 0xFFFFFFFF : 0);
+     g.setStroke(dp(on && !pal.dark ? 5 : 2), on ? pal.text : pal.muted);
      mark.setBackground(g);
-     if (on) {
-     mark.addView(new IconView(this, IconView.CHECK, pal.bg));
-     }
      row.addView(mark, new LinearLayout.LayoutParams(dp(20), dp(20)));
      row.setOnClickListener(v -> {
      if (!trashSel.remove(b.id)) {
@@ -3798,20 +3795,20 @@ jobs:
              return s.toString();
          }
 
-         /** node ও তার ভিতরের তালিকা, প্রতিটিতে পুরো পথ। ✓ চিহ্নের সারি চাপলে সরাসরি সেখানেই যায়। */
+         /** node ও তার ভিতরের তালিকা, প্রতিটিতে পুরো পথ। "…" ছাড়া সারি চাপলে সরাসরি সেখানেই যায়। */
          private void showPlaces(final FolderPlan.Node node, final String name, final boolean folder,
                                  final java.util.function.Consumer<FolderPlan.Node> done, final Runnable back) {
              final ArrayList<String> names = new ArrayList<String>();
              final ArrayList<Integer> icons = new ArrayList<Integer>();
              final ArrayList<Runnable> acts = new ArrayList<Runnable>();
              if (!node.steps.isEmpty()) {
-                 names.add("✓ " + pathOf(node));
+                 names.add(pathOf(node));
                  icons.add(IconView.FOLDER);
                  acts.add(() -> done.accept(node));
              }
              for (final FolderPlan.Node k : node.options(folder)) {
                  final boolean last = k.options(folder).isEmpty();
-                 names.add(last ? "✓ " + pathOf(k) : pathOf(k) + " …");
+                 names.add(last ? pathOf(k) : pathOf(k) + " …");
                  icons.add(IconView.FOLDER);
                  acts.add(() -> {
                      if (last) {
