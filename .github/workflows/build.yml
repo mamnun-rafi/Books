@@ -1797,6 +1797,11 @@ jobs:
      final ArrayList<Store.Book> added = new ArrayList<Store.Book>();
      int failed = 0;
      int skipped = 0;
+     long sum = 0;
+     for (Uri x : uris) {
+         sum += Math.max(0, querySize(x));
+     }
+     pd.plan(this, "add", sum);
      for (int i = 0; i < uris.size() && !pd.cancel.get(); i++) {
      Uri u = uris.get(i);
      String name = clean(queryName(u));
@@ -6061,6 +6066,11 @@ jobs:
      z.write(FolderPlan.write(d.info).getBytes("UTF-8"));
      z.closeEntry();
      }
+     long sum = 0;
+     for (Store.Book x : books) {
+         sum += new java.io.File(x.file).length();
+     }
+     pd.plan(getApplicationContext(), "zip", sum);
      byte[] buf = new byte[256 * 1024];
      for (int i = 0; i < books.size(); i++) {
      final int idx = i;
@@ -6188,6 +6198,11 @@ jobs:
      bad = list.size();
      }
      } else {
+     long sum = 0;
+     for (Store.Book x : list) {
+         sum += new java.io.File(x.file).length();
+     }
+     pd.plan(getApplicationContext(), "save", sum);
      for (int i = 0; i < list.size() && !pd.cancel.get(); i++) {
      final int idx = i;
      final Store.Book b = list.get(i);
@@ -7728,7 +7743,9 @@ jobs:
 
          /** SKIP, REPLACE বা BOTH। শুধু পেছনের থ্রেড থেকে ডাকতে হবে। */
          int ask(final String title) {
+             final long asked = android.os.SystemClock.elapsedRealtime();
              if (all != null) {
+                 pd.spoiled |= all == SKIP;
                  return all;
              }
              final CountDownLatch l = new CountDownLatch(1);
@@ -7749,6 +7766,8 @@ jobs:
              } catch (InterruptedException e) {
                  return SKIP;
              }
+             pd.idle += android.os.SystemClock.elapsedRealtime() - asked;
+             pd.spoiled |= pick[0] == SKIP;
              return pick[0];
          }
 
@@ -8387,7 +8406,7 @@ jobs:
      }
      final EditText et = new EditText(a);
      et.setInputType(inputType);
-     et.setHint(hint);
+     et.setHint(inputType == android.text.InputType.TYPE_CLASS_NUMBER ? hint : "");   // শুধু পৃষ্ঠা নম্বরের ঘরে সীমা দেখায়
      if (initial != null) {
      et.setText(initial);
      et.setSelection(et.getText().length());
@@ -8541,6 +8560,18 @@ jobs:
      String message = Lang.t("Getting ready…", "প্রস্তুত হচ্ছে…");
      int all = 0;
      private String etaText = "";
+     // আগের কাজের গতি মনে রেখে সময়ের হিসাব
+     private android.content.SharedPreferences sp;
+     private String kind;
+     private volatile long bytes = 0;
+     volatile long idle = 0;        // অনুমতির বাক্সে অপেক্ষার সময়
+     volatile boolean spoiled;      // বই বাদ গেলে এই কাজ থেকে গতি শেখে না
+     
+     void plan(android.content.Context c, String k, long total) {
+         sp = c.getApplicationContext().getSharedPreferences("boighor_speed", 0);
+         kind = k;
+         bytes = total;
+     }
      void check() {
      if (cancel.get()) {
      throw new java.util.concurrent.CancellationException();
@@ -8579,12 +8610,24 @@ jobs:
      if (start == 0) {
      start = now;
      }
-     if (all >= 2 && all < 100 && now - start > 2000) {
-     long sec = (now - start) * (100 - all) / all / 1000 + 1;
-     etaText = sec < 60 ? Palette.bn(sec) + Lang.t(" sec left", " সেকেন্ড বাকি")
-     : Palette.bn((sec + 59) / 60) + Lang.t(" min left", " মিনিট বাকি");
+     long spent = now - start - idle;
+     float rate = sp == null || bytes <= 0 ? 0 : sp.getFloat(kind, 0);   // প্রতি MB-তে ms
+     long left = -1;
+     if (rate > 0) {
+         // শুরুতে আগের গতির হিসাব, কাজ যত এগোয় তত এখনকার গতির ওপর ভরসা
+         long before = (long) (rate * bytes / 1048576f) - spent;
+         long live = all >= 2 ? spent * (100 - all) / all : before;
+         float w = before <= 0 && all >= 2 ? 1f : all / 100f;
+         left = Math.max(0, (long) (w * live + (1 - w) * before));
+     } else if (all >= 2 && spent > 2000) {
+         left = spent * (100 - all) / all;
+     }
+     if (left >= 0 && all < 100) {
+         long sec = left / 1000 + 1;
+         etaText = sec < 60 ? Palette.bn(sec) + Lang.t(" sec left", " সেকেন্ড বাকি")
+                 : Palette.bn((sec + 59) / 60) + Lang.t(" min left", " মিনিট বাকি");
      } else {
-     etaText = "";
+         etaText = "";
      }
      draw();
      if (background && changed) {
@@ -8691,6 +8734,14 @@ jobs:
      }
 
      void dismiss() {
+         // কাজ শেষে এই ফোনের গতি মনে রাখা (আগের হিসাবের সাথে গড় করে)
+         if (sp != null && bytes > 1048576 && start > 0 && all >= 80 && !spoiled && !cancel.get()) {
+             long spent = android.os.SystemClock.elapsedRealtime() - start - idle;
+             float now = spent * 1048576f / bytes;
+             float old = sp.getFloat(kind, 0);
+             sp.edit().putFloat(kind, old > 0 ? (old + now) / 2 : now).apply();
+             sp = null;
+         }
      hide();
      if (background) {
      Jobs.end(this);
@@ -9098,6 +9149,7 @@ jobs:
      String id;
      String name;
      boolean dir;
+     long size;
      boolean appFolder;   // অ্যাপের "ফোল্ডার" (নইলে বিভাগ)
      int ord = -1;        // অ্যাপের সাজানোর ক্রম; -1 = জানা নেই
      ArrayList<Node> up = new ArrayList<Node>();
@@ -9305,7 +9357,7 @@ jobs:
      String page = "";
      do {
      String url = API + "?pageSize=1000&orderBy=folder,name_natural"
-     + "&fields=nextPageToken,files(id,name,mimeType,appProperties)"
+     + "&fields=nextPageToken,files(id,name,mimeType,size,appProperties)"
      + "&q=" + URLEncoder.encode(q, "UTF-8")
      + (page.isEmpty() ? "" : "&pageToken=" + URLEncoder.encode(page, "UTF-8"));
      JSONObject o = new JSONObject(text(open("GET", url, null, null).getInputStream()));
@@ -9315,6 +9367,7 @@ jobs:
      Node n = new Node();
      n.id = f.getString("id");
      n.name = f.getString("name");
+     n.size = f.optLong("size", 0);
      n.dir = DIR.equals(f.getString("mimeType"));
      JSONObject props = f.optJSONObject("appProperties");
      n.appFolder = props != null && "folder".equals(props.optString("kind"));
@@ -9511,6 +9564,11 @@ jobs:
      FolderPlan.Info rootNote = new FolderPlan.Info();
      rootNote.kind = "root";
      notes.put(top.id, rootNote);
+     long sum = 0;
+     for (Store.Book x : books) {
+         sum += new java.io.File(x.file).length();
+     }
+     pd.plan(act, "driveUp", sum);
      for (int i = 0; i < books.size(); i++) {
      pd.check();
      final Store.Book b = books.get(i);
@@ -9933,6 +9991,11 @@ jobs:
      collect(n, files);
      }
      int i = 0;
+     long sum = 0;
+     for (Node x : files.values()) {
+         sum += x.size;
+     }
+     pd.plan(act, "driveDown", sum);
      for (final Node n : files.values()) {
      pd.check();
      // বাছা বইয়ের ফোল্ডারগুলোর নির্দেশনা-ফাইল আগে পড়া না থাকলে পড়ে নেয়
@@ -11326,6 +11389,17 @@ jobs:
              new Thread(() -> {
                  String error = null;
                  try {
+                     long sum = 0;
+                     for (int i = 0; i < (zip ? 1 : f.pdfs.size()); i++) {
+                         try (Cursor c = act.getContentResolver().query(
+                                 zip ? uri : DocumentsContract.buildDocumentUriUsingTree(uri, f.pdfs.get(i).source),
+                                 new String[]{OpenableColumns.SIZE}, null, null, null)) {
+                             if (c != null && c.moveToFirst()) {
+                                 sum += c.getLong(0);
+                             }
+                         }
+                     }
+                     pd.plan(act, zip ? "zipIn" : "folderIn", sum);
                      if (zip) {
                          HashMap<String, Pdf> by = new HashMap<String, Pdf>();
                          for (Pdf p : f.pdfs) {
