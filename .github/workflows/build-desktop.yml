@@ -128,7 +128,7 @@ jobs:
           1. https://console.cloud.google.com → create a project.
           2. *APIs & Services → Library* → enable **Google Drive API**.
           3. *OAuth consent screen* (Google Auth Platform): External, app name "Book Shelf", add scope
-             `https://www.googleapis.com/auth/drive.appdata`. While status is **Testing**, add your Google account under *Test users*.
+             `https://www.googleapis.com/auth/drive.file` and `https://www.googleapis.com/auth/drive.appdata`. While status is **Testing**, add your Google account under *Test users*.
              Note: in Testing mode the sign-in expires after 7 days; click **Publish app** (In production) for permanent sign-in
              (no Google review is needed for this non-sensitive scope).
           4. *Credentials → Create credentials → OAuth client ID → **Desktop app***. Copy the Client ID (and Client secret).
@@ -197,7 +197,7 @@ jobs:
             const c = e && e.code;
             if (c === 'revoked' || c === 'token') return 'auth';
             if (c === 'server') return 'network';
-            if (['config', 'vault', 'cancelled', 'denied', 'timeout', 'browser', 'auth', 'network', 'quota', 'badlib', 'nostore'].includes(c)) return c;
+            if (['config', 'vault', 'cancelled', 'denied', 'scope', 'timeout', 'browser', 'auth', 'network', 'quota', 'badlib', 'nostore'].includes(c)) return c;
             return 'other';
           }
 
@@ -252,6 +252,16 @@ jobs:
               }
             }
             cancelSignIn() { if (this.signing) this.signing.abort(); }
+
+            accounts() { return this.auth.accounts(); }
+            async use(email) {
+              try {
+                await this.auth.use(email);
+                this.o.settings.set({ drive: { email } }); this.error = ''; this._state();
+                return { ok: true, email };
+              } catch (e) { return { ok: false, code: codeOf(e) }; }
+            }
+            forget(email) { this.auth.forget(email); this._state(); return true; }
 
             async disconnect() {
               this.cancel(); this.stopAuto();
@@ -716,14 +726,16 @@ jobs:
           /**
            * Google OAuth for a desktop app: PKCE (S256) + loopback redirect (http://127.0.0.1:<random port>).
            * No Electron imports: the browser opener and the encrypted token vault are injected, so it is unit-tested with a fake Google.
-           * Scope: drive.appdata only (the app can see ONLY its own hidden folder, never the user's other Drive files) + openid email (shown in Settings).
+           * Scope: drive.file + drive.appdata (the app sees ONLY files and folders it made itself, never the user's other Drive files) + openid email (shown in Settings).
            */
           const http = require('http');
           const crypto = require('crypto');
           const fs = require('fs');
           const path = require('path');
 
-          const SCOPE = 'https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/drive.appdata openid email';
+          const SCOPE = 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.appdata openid email';
+          const FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';   // only files this app made; Import/Export needs it
+          const lacksDrive = (j) => !!j.scope && !String(j.scope).split(' ').includes(FILE_SCOPE);
           const GOOGLE = {
             authUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
             tokenUrl: 'https://oauth2.googleapis.com/token',
@@ -774,7 +786,9 @@ jobs:
               this.cfg = Object.assign({}, GOOGLE, cfg);
               this.vault = vault;
               this.openUrl = openUrl;
-              this.tok = vault.get();            // {refresh, email} or null
+              const v = vault.get();             // {refresh, email, accounts:[{refresh, email}]} or null
+              this.tok = v && v.refresh ? { refresh: v.refresh, email: v.email || '' } : null;   // the account in use
+              this.saved = v && v.accounts ? v.accounts : (this.tok ? [this.tok] : []);         // every remembered account
               this.access = '';
               this.expires = 0;
               this._refreshing = null;
@@ -783,6 +797,31 @@ jobs:
             configured() { return !!this.cfg.clientId; }
             connected() { return !!(this.tok && this.tok.refresh); }
             email() { return this.tok ? this.tok.email || '' : ''; }
+            accounts() { return this.saved.map((a) => a.email); }
+
+            _save() {
+              if (!this.saved.length) this.vault.clear();
+              else this.vault.set(Object.assign({}, this.tok, { accounts: this.saved }));
+            }
+            /** remove one account from the list (phone: forget) */
+            forget(email) {
+              this.saved = this.saved.filter((a) => a.email !== email);
+              if (this.tok && this.tok.email === email) { this.tok = null; this.access = ''; this.expires = 0; }
+              this._save();
+            }
+            /** switch to a remembered account, checking that Google still accepts it */
+            async use(email) {
+              const hit = this.saved.find((a) => a.email === email);
+              if (!hit) throw new AuthError('auth', 'Unknown account');
+              const before = { tok: this.tok, access: this.access, expires: this.expires };
+              this.tok = hit; this.access = ''; this.expires = 0;
+              try { await this.accessToken(true); } catch (e) {
+                if (before.tok && this.saved.includes(before.tok)) Object.assign(this, before);
+                else this.tok = null;
+                throw e;
+              }
+              this._save();
+            }
 
             async _token(params) {
               const body = new URLSearchParams(Object.assign({ client_id: this.cfg.clientId }, this.cfg.clientSecret ? { client_secret: this.cfg.clientSecret } : {}, params));
@@ -833,7 +872,7 @@ jobs:
                   const redirectUri = 'http://127.0.0.1:' + server.address().port;
                   const q = new URLSearchParams({
                     client_id: this.cfg.clientId, redirect_uri: redirectUri, response_type: 'code', scope: SCOPE,
-                    code_challenge: challenge, code_challenge_method: 'S256', state, access_type: 'offline', prompt: 'consent',
+                    code_challenge: challenge, code_challenge_method: 'S256', state, access_type: 'offline', prompt: 'consent select_account',
                   });
                   if (signal) { if (signal.aborted) return onAbort(); signal.addEventListener('abort', onAbort); }
                   try { this.openUrl(this.cfg.authUrl + '?' + q); } catch (e) { finish(new AuthError('browser', e.message)); }
@@ -842,8 +881,11 @@ jobs:
 
               const j = await this._token({ grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: redirect });
               if (!j.refresh_token) throw new AuthError('token', 'No refresh token');
+              if (lacksDrive(j)) throw new AuthError('scope', 'Drive permission was not given');   // nothing is saved
               this.tok = { refresh: j.refresh_token, email: emailFromIdToken(j.id_token || '') };
-              this.vault.set(this.tok);
+              const at = this.saved.findIndex((a) => a.email === this.tok.email);
+              if (at < 0) this.saved.push(this.tok); else this.saved[at] = this.tok;
+              this._save();
               this.access = j.access_token; this.expires = Date.now() + (j.expires_in || 3600) * 1000;
               return this.tok.email;
             }
@@ -856,9 +898,14 @@ jobs:
                 this._refreshing = (async () => {
                   try {
                     const j = await this._token({ grant_type: 'refresh_token', refresh_token: this.tok.refresh });
+                    if (lacksDrive(j)) {
+                      // an older full-Drive sign-in is dropped too, so the person signs in again with the small permission
+                      const old = String(j.scope).split(' ').includes('https://www.googleapis.com/auth/drive');
+                      this.forget(this.tok.email); throw new AuthError(old ? 'auth' : 'scope', 'Drive permission was not given');
+                    }
                     this.access = j.access_token; this.expires = Date.now() + (j.expires_in || 3600) * 1000;
                   } catch (e) {
-                    if (e.code === 'revoked') { this.tok = null; this.access = ''; this.vault.clear(); e = new AuthError('auth', 'Access was revoked'); }
+                    if (e.code === 'revoked') { this.forget(this.tok.email); e = new AuthError('auth', 'Access was revoked'); }
                     throw e;
                   } finally { this._refreshing = null; }
                 })();
@@ -869,8 +916,7 @@ jobs:
 
             async disconnect() {
               const t = this.tok;
-              this.tok = null; this.access = ''; this.expires = 0;
-              this.vault.clear();
+              if (t) this.forget(t.email);
               if (t && t.refresh) { // best effort: tell Google to forget the grant
                 try { await fetch(this.cfg.revokeUrl + '?' + new URLSearchParams({ token: t.refresh }), { method: 'POST' }); } catch (_) { /* offline: fine */ }
               }
@@ -1477,6 +1523,9 @@ jobs:
             ipcMain.handle('drive:status', () => drive.status());
             ipcMain.handle('drive:connect', () => drive.connect());
             ipcMain.handle('drive:cancelSignIn', () => drive.cancelSignIn());
+            ipcMain.handle('drive:accounts', () => drive.accounts());
+            ipcMain.handle('drive:use', (_e, email) => drive.use(String(email || '')));
+            ipcMain.handle('drive:forget', (_e, email) => drive.forget(String(email || '')));
             ipcMain.handle('drive:disconnect', () => drive.disconnect());
             ipcMain.handle('drive:sync', () => drive.sync());
             ipcMain.handle('drive:cancelSync', () => drive.cancel());
@@ -1545,7 +1594,7 @@ jobs:
             sizes: { read: inv('sizes:read'), write: inv('sizes:write') },
             ann: { read: inv('ann:read'), write: inv('ann:write') },
             drive: {
-              status: inv('drive:status'), connect: inv('drive:connect'), cancelSignIn: inv('drive:cancelSignIn'), disconnect: inv('drive:disconnect'),
+              status: inv('drive:status'), connect: inv('drive:connect'), cancelSignIn: inv('drive:cancelSignIn'), accounts: inv('drive:accounts'), use: inv('drive:use'), forget: inv('drive:forget'), disconnect: inv('drive:disconnect'),
               sync: inv('drive:sync'), cancel: inv('drive:cancelSync'), setAuto: inv('drive:setAuto'), setOpen: inv('drive:setOpen'),
               on: (ch, cb) => {                                   // ch: 'state' | 'progress' | 'done'
                 const h = (_e, p) => cb(p); ipcRenderer.on('drive:' + ch, h);
@@ -3181,7 +3230,7 @@ jobs:
                 const row = document.createElement('div'); row.className = 'book-row';
                 row.style.borderColor = Palette.c.bookLine; row.style.color = Palette.c.title;
                 row.textContent = text; row.onclick = click; if (id) row.dataset.id = id;
-                row.oncontextmenu = (e) => { e.preventDefault(); if (menu) menu(); };
+                holdMenu(row, menu);
                 listBox.appendChild(row);
               };
               if (fold) {
@@ -3209,8 +3258,8 @@ jobs:
                 row.style.background = 'linear-gradient(to bottom,' + Palette.c.bookTop + ',' + Palette.c.bookBottom + ')';
                 row.style.borderColor = Palette.c.bookLine; row.style.color = Palette.c.title;
                 row.textContent = b.title;
-                row.onclick = () => openBook(b);
-                row.oncontextmenu = (e) => { e.preventDefault(); bookMenu(b); };   // phone: long-press
+                if (!editing) row.onclick = () => openBook(b);   // phone: rows do not open while editing
+                holdMenu(row, () => bookMenu(b));
                 listBox.appendChild(row);
               }
               arrange(subs.concat(shown));
@@ -3223,6 +3272,20 @@ jobs:
                 listBox.appendChild(e);
               }
             }
+          // phone: hold a row -> menu (a right-click does the same); no menu while editing, where holding drags
+          function holdMenu(row, menu) {
+            row.oncontextmenu = (e) => { e.preventDefault(); };
+            if (editing || !menu) return;
+            let timer = 0, held = false;
+            const stop = () => clearTimeout(timer);
+            const show = () => { stop(); if (held) return; held = true; menu(); };
+            const click = row.onclick;
+            row.style.userSelect = 'none';
+            row.onpointerdown = (e) => { held = false; if (e.button === 0) timer = setTimeout(show, 500); };
+            row.onpointerup = row.onpointerleave = row.onpointercancel = stop;
+            row.onclick = (e) => { stop(); if (!held && click) click(e); };
+            row.oncontextmenu = (e) => { e.preventDefault(); held = false; show(); };
+          }
             // saved order first; never-arranged items keep their old order at the end
             function arrange(items) {
               const pos = (x) => (x.o >= 0 ? x.o : Number.MAX_SAFE_INTEGER);
@@ -3231,7 +3294,9 @@ jobs:
               let drag = null;
               for (const x of items.slice().sort((a, b) => pos(a) - pos(b))) {
                 const row = byId.get(x.id); if (!row) continue;
-                listBox.appendChild(row); row.draggable = true;
+                listBox.appendChild(row);
+              if (!editing || selecting) continue;   // phone: drag to arrange only in edit mode
+              row.draggable = true;
                 row.ondragstart = (e) => { drag = row; e.dataTransfer.setData('text/plain', x.id); };
                 row.ondragover = (e) => {
                   if (!drag) return;
@@ -3313,26 +3378,63 @@ jobs:
             const DRIVE_ERR = {
               config: ['Google Drive is not set up in this copy of the app (no Client ID).', 'এই অ্যাপে গুগল ড্রাইভ সেট করা নেই (Client ID নেই)।'],
               vault: ['This PC cannot keep the sign-in safe.', 'এই পিসি সাইন-ইন নিরাপদে রাখতে পারছে না।'],
-              denied: ['Sign-in was not allowed.', 'সাইন-ইনের অনুমতি দেওয়া হয়নি।'],
+              denied: ['Cancelled. Please add the account again.', 'বাতিল হয়েছে। নতুন করে অ্যাকাউন্ট যুক্ত করুন।'],
+              cancelled: ['Cancelled. Please add the account again.', 'বাতিল হয়েছে। নতুন করে অ্যাকাউন্ট যুক্ত করুন।'],
+              scope: ['Cancelled: all permissions were not allowed. Add the account again and allow all.', 'বাতিল হয়েছে: সব অনুমতি দেওয়া হয়নি। আবার অ্যাকাউন্ট যুক্ত করে সব অনুমতি দিন।'],
               timeout: ['Sign-in took too long. Please try again.', 'সাইন-ইনে অনেক সময় লেগেছে। আবার চেষ্টা করুন।'],
               browser: ['Could not open the web browser.', 'ব্রাউজার খোলা যায়নি।'],
               network: ['Cannot reach Google Drive.', 'গুগল ড্রাইভে পৌঁছানো যাচ্ছে না।'],
               other: ['Sign-in did not work. Please try again.', 'সাইন-ইন হয়নি। আবার চেষ্টা করুন।'],
             };
             const driveSay = (code) => { const m = DRIVE_ERR[code] || DRIVE_ERR.other; Ui.toast(Lang.t(m[0], m[1]), Ui.INFO); };
-            /** like the phone's drive.start(): make sure we are signed in before doing anything on Drive */
+            /** phone's drive.start(): saved accounts + "Other Account"; with none saved, straight to Google */
             async function driveReady() {
               const st = await window.api.drive.status();
               if (!st.configured) { driveSay('config'); return false; }
               if (!st.vaultOk) { driveSay('vault'); return false; }
-              if (st.connected) return true;
-              const pd = Ui.progress(Lang.t('Sign in with Google', 'গুগলে সাইন-ইন করুন'), () => window.api.drive.cancelSignIn());
-              pd.set(Lang.t('Finish signing in in your web browser.', 'ওয়েব ব্রাউজারে সাইন-ইন শেষ করুন।'), 0);
-              try {
-                const r = await window.api.drive.connect();
-                if (!r.ok && r.code !== 'cancelled') driveSay(r.code);
-                return r.ok;
-              } finally { pd.dismiss(); }
+              for (;;) {
+                const saved = await window.api.drive.accounts();
+                if (saved.length) {
+                  const c = await chooseAccount(saved);
+                  if (!c) return false;
+                  if (c.remove) { await confirmForget(saved[c.i]); if (!(await window.api.drive.accounts()).length) return false; continue; }
+                  if (c.i < saved.length) {
+                    const r = await window.api.drive.use(saved[c.i]);
+                    if (r.ok) return true;
+                    if (r.code === 'scope') { driveSay('scope'); continue; }
+                    if (r.code !== 'auth') { driveSay(r.code); return false; }
+                    // the saved sign-in has expired: sign in again below
+                  }
+                }
+                const pd = Ui.progress(Lang.t('Sign in with Google', 'গুগলে সাইন-ইন করুন'), () => window.api.drive.cancelSignIn());
+                pd.set(Lang.t('Finish signing in in your web browser.', 'ওয়েব ব্রাউজারে সাইন-ইন শেষ করুন।'), 0);
+                let r;
+                try { r = await window.api.drive.connect(); } finally { pd.dismiss(); }
+                if (r.ok) return true;
+                driveSay(r.code);                                  // told once
+                if (!saved.length) return false;                   // otherwise back to the list
+              }
+            }
+            // both resolve when the dialog closes, also by Escape or an outside click
+            function chooseAccount(saved) {
+              return new Promise((resolve) => {
+                const d = Ui.choose({ headIcon: Icon.GDRIVE, title: Lang.t('Google Account', 'গুগল অ্যাকাউন্ট'),
+                  items: saved.concat(Lang.t('Other Account', 'অন্যান্য')), icons: saved.map(() => -1).concat(Icon.PLUS),
+                  longIdx: saved.map((_, i) => i), onLong: (i) => resolve({ i, remove: true }), pick: (i) => resolve({ i }) });
+                const close = d.dismiss;
+                d.dismiss = () => { close(); setTimeout(() => resolve(null)); };
+              });
+            }
+            function confirmForget(email) {
+              return new Promise((resolve) => {
+                const d = Ui.confirm({ icon: Icon.TRASH, title: Lang.t('Remove account?', 'অ্যাকাউন্ট মুছবেন?'),
+                  msg: email + '\n' + Lang.t('It will only be removed from this list.', 'শুধু এই তালিকা থেকে মুছে যাবে।'),
+                  yes: Lang.t('Delete', 'মুছুন'), strong: true, onYes: () => window.api.drive.forget(email).then(resolve) });
+                const close = d.dismiss;
+                d.dismiss = () => { close(); setTimeout(() => { if (!yes) resolve(); }); };
+                let yes = false;
+                d.el.querySelector('.ui-btn.solid').addEventListener('click', () => { yes = true; }, true);
+              });
             }
 
             // phone: askPhone / askShare
@@ -3541,19 +3643,15 @@ jobs:
               Ui.toast(m.trim(), bad > 0 ? Ui.WARN : Ui.OK);
             }
 
-            // ---------------------------------------------------------------- book menu (right-click)
+            // ---------------------------------------------------------------- book menu (hold or right-click)
             function bookMenu(b) {
               Ui.choose({
                 headIcon: Icon.BOOK, title: b.title,
-                items: [Lang.t('Rename', 'নাম বদলান'), Lang.t('Move to another category', 'অন্য বিভাগে নিন'), Lang.t('Delete', 'মুছুন'), Lang.t('Move to folder', 'ফোল্ডারে নিন'), Lang.t('Export to PC', 'পিসিতে এক্সপোর্ট'), Lang.t('Export to Others', 'অন্যদের কাছে এক্সপোর্ট'), Lang.t('Export to Drive', 'ড্রাইভে এক্সপোর্ট')],
-                icons: [Icon.PENCIL, Icon.FOLDER, Icon.TRASH, Icon.FOLDER, Icon.DOWNLOAD, Icon.SEND, Icon.CLOUD_UP],
+                items: [Lang.t('Rename', 'নাম বদলান'), Lang.t('Move To Another Category', 'অন্য বিভাগে নিন'), Lang.t('Delete', 'মুছুন')],
+                icons: [Icon.PENCIL, Icon.FOLDER, Icon.TRASH],
                 pick: (w) => {
                   if (w === 0) renameBook(b);
                   else if (w === 1) moveBook(b);
-                  else if (w === 3) toFolder(b);
-                  else if (w === 4) exportList([b], false);
-                  else if (w === 5) exportList([b], true);
-                  else if (w === 6) driveExport([b]);
                   else Ui.confirm({
                     icon: Icon.BOOK, title: Lang.t('Delete this book?', 'বইটি মুছবেন?'),
                     msg: Lang.t('“' + b.title + '” will go to Trash first. You can restore it or delete it forever from Settings.',
@@ -3578,13 +3676,7 @@ jobs:
             function folderName(initial, ok) {
               Ui.input({ icon: Icon.FOLDER, title: Lang.t('Folder name', 'ফোল্ডারের নাম'), hint: Lang.t('Folder name', 'ফোল্ডারের নাম'), yes: Lang.t('Save', 'সেভ করুন'), initial, onOk: ok });
             }
-            function toFolder(b) {
-              const list = [{ id: '', name: Lang.t('Category top level', 'বিভাগের মূল পাতা') }].concat(folders.filter((x) => x.cat === b.cat)).filter((x) => x.id !== folderOf(b));
-              if (!list.length) { Ui.toast(Lang.t('Nothing here yet.', 'এখানে এখনো কিছু নেই।'), Ui.INFO); return; }
-              Ui.choose({ headIcon: Icon.FOLDER, title: Lang.t('Move to folder', 'ফোল্ডারে নিন'), items: list.map((x) => x.name), icons: null,
-                pick: (i) => moveWithUndo([b], b.cat, list[i].id) });
-            }
-            function folderMenu(x) {
+              function folderMenu(x) {
               Ui.choose({ headIcon: Icon.FOLDER, title: x.name, items: [Lang.t('Rename folder', 'ফোল্ডারের নাম বদলান'), Lang.t('Delete', 'মুছুন')], icons: [Icon.PENCIL, Icon.TRASH],
                 pick: (w) => {
                   if (w === 0) folderName(x.name, async (n) => { await window.api.lib.renameFolder(x.id, n); await refresh(); renderBooks(); });
