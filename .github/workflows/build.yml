@@ -7,7 +7,7 @@ on:
       - 'manual.txt'
       - 'bookshelf-images.sh'
       - 'bookshelf-icons.sh'
-      - 'bookshelf-extras.sh'
+      - 'bookshelf-phn-extras.sh'
   workflow_dispatch:
 
 permissions:
@@ -153,9 +153,9 @@ jobs:
          </application>
      </manifest>
      BOOKSHELF_EOF
-     # বাকি Java ফাইলগুলো bookshelf-extras.sh-এ আছে (তালিকা ওই ফাইলের শুরুতে)
-     test -f bookshelf-extras.sh || { echo "bookshelf-extras.sh ফাইলটি রিপোজিটরির মূল ফোল্ডারে আপলোড করুন"; exit 1; }
-     bash bookshelf-extras.sh code
+     # বাকি Java ফাইলগুলো bookshelf-phn-extras.sh-এ আছে (তালিকা ওই ফাইলের শুরুতে)
+     test -f bookshelf-phn-extras.sh || { echo "bookshelf-phn-extras.sh ফাইলটি রিপোজিটরির মূল ফোল্ডারে আপলোড করুন"; exit 1; }
+     bash bookshelf-phn-extras.sh code
      cat > app/src/main/java/com/boighor/app/Lang.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
@@ -1006,6 +1006,7 @@ jobs:
 
      private void showAddMenu() {
      String addLabel = Lang.t("Add Books", "বই যোগ করুন");
+     Ui.noArrowAt = 2;   // শুধু "Download From Internet" সারিতে ডানের › থাকবে না
      Ui.choose(this, pal, IconView.PLUS, Lang.t("Add", "যোগ করুন"),
      new String[]{
      Lang.t("New Category", "নতুন বিভাগ"),
@@ -1139,6 +1140,7 @@ jobs:
      }
 
      private void bookMenu(final Store.Book b) {
+     Ui.noArrow = true;
      Ui.choose(this, pal, IconView.BOOK, b.title,
      new String[]{Lang.t("Rename", "নাম বদলান"), Lang.t("Move To Another Category", "অন্য বিভাগে নিন"), Lang.t("Delete", "মুছুন")},
      new int[]{IconView.PENCIL, IconView.FOLDER, IconView.TRASH},
@@ -1173,14 +1175,20 @@ jobs:
      });
      }
 
-     /** চেপে ধরা বিভাগের মেনু: নাম বদলান / মুছুন। */
+     /** চেপে ধরা বিভাগের মেনু: নাম বদলান / (নেস্টেড হলে) সরান / মুছুন। */
      private void catMenu(final Store.Cat c) {
+     final boolean nested = !c.parent.isEmpty();
+     Ui.noArrow = true;
      Ui.choose(this, pal, IconView.FOLDER, c.name,
-     new String[]{Lang.t("Rename", "নাম বদলান"), Lang.t("Delete", "মুছুন")},
-     new int[]{IconView.PENCIL, IconView.TRASH},
+     nested ? new String[]{Lang.t("Rename", "নাম বদলান"), Lang.t("Move To Another Category", "অন্য বিভাগে নিন"), Lang.t("Delete", "মুছুন")}
+     : new String[]{Lang.t("Rename", "নাম বদলান"), Lang.t("Delete", "মুছুন")},
+     nested ? new int[]{IconView.PENCIL, IconView.FOLDER, IconView.TRASH}
+     : new int[]{IconView.PENCIL, IconView.TRASH},
      which -> {
      if (which == 0) {
      renameCat(c);
+     } else if (nested && which == 1) {
+     moveCat(c);
      } else {
      confirmDeleteCat(c);
      }
@@ -1199,14 +1207,17 @@ jobs:
      });
      }
 
-     /** চেপে ধরা ফোল্ডারের মেনু: নাম বদলান / মুছুন। */
+     /** চেপে ধরা ফোল্ডারের মেনু: নাম বদলান / সরান / মুছুন। */
      private void folderMenu(final Store.Folder f) {
+     Ui.noArrow = true;
      Ui.choose(this, pal, IconView.FOLDER, f.name,
-     new String[]{Lang.t("Rename", "নাম বদলান"), Lang.t("Delete", "মুছুন")},
-     new int[]{IconView.PENCIL, IconView.TRASH},
+     new String[]{Lang.t("Rename", "নাম বদলান"), Lang.t("Move To Another Category", "অন্য বিভাগে নিন"), Lang.t("Delete", "মুছুন")},
+     new int[]{IconView.PENCIL, IconView.FOLDER, IconView.TRASH},
      which -> {
      if (which == 0) {
      renameFolder(f);
+     } else if (which == 1) {
+     moveFolder(f);
      } else {
      confirmDeleteFolder(f);
      }
@@ -1269,7 +1280,9 @@ jobs:
      private void enterCat(final Store.Cat c, final Dest cb, final Runnable back) {
      ArrayList<Store.Cat> kids = store.children(c.id);
      ArrayList<Store.Folder> folders = store.foldersIn(c.id, "");
-     if (kids.isEmpty() && folders.isEmpty()) {
+      kids.removeIf(k -> k.id.equals(skipId));
+      folders.removeIf(d -> catsOnly || d.id.equals(skipId));
+      if (kids.isEmpty() && folders.isEmpty()) {
      cb.picked(c.id, "");
      return;
      }
@@ -1298,6 +1311,7 @@ jobs:
      /** একটি ফোল্ডার চাপার পর: ভিতরে আরও ফোল্ডার না থাকলে সেটিই বাছা হয়; থাকলে এটি নিজে ও ভিতরেরগুলো দেখায়। */
      private void enterFolder(final Store.Folder f, final Dest cb, final Runnable back) {
      ArrayList<Store.Folder> subs = store.foldersIn(f.cat, f.id);
+     subs.removeIf(d -> d.id.equals(skipId));
      if (subs.isEmpty()) {
      cb.picked(f.cat, f.id);
      return;
@@ -1329,6 +1343,8 @@ jobs:
      }
 
      private void moveBook(final Store.Book b) {
+     skipId = "";
+     catsOnly = false;
      chooseDest((cat, folder) -> {
      if (b.cat.equals(cat) && b.folder.equals(folder)) {
      Ui.toast(this, pal, Lang.t("The book is already here", "বইটি এখানেই আছে"), Ui.INFO);
@@ -1346,6 +1362,80 @@ jobs:
      }, () -> { });
      });
      });
+     }
+
+     // ------------------------------------------------------------ নেস্টেড বিভাগ ও ফোল্ডার সরানো
+
+     private String skipId = "";        // যেটি সরানো হচ্ছে সেটি গন্তব্যের তালিকায় থাকবে না
+     private boolean catsOnly = false;  // বিভাগ সরানোর সময় ফোল্ডার দেখানো হয় না
+
+     private void moveCat(final Store.Cat c) {
+     skipId = c.id;
+     catsOnly = true;
+     chooseDest((cat, folder) -> {
+     if (c.parent.equals(cat)) {
+     Ui.toast(this, pal, Lang.t("It is already here", "এটি এখানেই আছে"), Ui.INFO);
+     return;
+     }
+     final String old = c.parent;
+     final Runnable apply = () -> {
+     placeCat(c, cat);
+     Ui.undoToast(this, pal, Lang.t("Category moved", "বিভাগ সরানো হয়েছে"), () -> placeCat(c, old), () -> { });
+     };
+     View chipView = findChip(c.id);
+     if (chipView == null) {
+     apply.run();
+     } else {
+     Ui.shrinkOut(chipView, apply);
+     }
+     });
+     }
+
+     private void placeCat(Store.Cat c, String parent) {
+     c.parent = parent;
+     store.save();
+     ensureSel();
+     renderChips();
+     renderBooks();
+     }
+
+     private void moveFolder(final Store.Folder f) {
+     skipId = f.id;
+     catsOnly = false;
+     chooseDest((cat, folder) -> {
+     if (f.cat.equals(cat) && f.parent.equals(folder)) {
+     Ui.toast(this, pal, Lang.t("It is already here", "এটি এখানেই আছে"), Ui.INFO);
+     return;
+     }
+     final String oldCat = f.cat;
+     final String oldParent = f.parent;
+     Ui.slideOut(findRow(f.id), () -> {
+     placeFolder(f, cat, folder);
+     Ui.undoToast(this, pal, Lang.t("Folder moved", "ফোল্ডার সরানো হয়েছে"), () -> placeFolder(f, oldCat, oldParent), () -> { });
+     });
+     });
+     }
+
+     /** ফোল্ডারটি, তার ভিতরের সব ফোল্ডার ও বই একসাথে নতুন জায়গায় যায়। */
+     private void placeFolder(Store.Folder f, String cat, String parent) {
+     ArrayList<Store.Folder> all = new ArrayList<Store.Folder>();
+     all.add(f);
+     for (int i = 0; i < all.size(); i++) {
+     all.addAll(store.foldersIn(all.get(i).cat, all.get(i).id));
+     }
+     HashSet<String> ids = new HashSet<String>();
+     for (Store.Folder d : all) {
+     d.cat = cat;
+     ids.add(d.id);
+     }
+     f.parent = parent;
+     for (Store.Book b : store.books) {
+     if (ids.contains(b.folder)) {
+     b.cat = cat;
+     }
+     }
+     store.save();
+     renderBooks();
      }
 
      private void confirmDeleteCat(final Store.Cat c) {
@@ -1818,6 +1908,8 @@ jobs:
 
      /** বাছা সব বই একসাথে অন্য বিভাগ বা ফোল্ডারে নেয় (বাছাইয়ের ধাপগুলো এক বইয়ের মতোই)। */
      private void moveSelected() {
+     skipId = "";
+     catsOnly = false;
      final ArrayList<Store.Book> list = pickedBooks();
      if (list.isEmpty()) {
      return;
@@ -3153,8 +3245,8 @@ jobs:
      bash bookshelf-images.sh
      test -f bookshelf-icons.sh || { echo "bookshelf-icons.sh ফাইলটি রিপোজিটরির মূল ফোল্ডারে আপলোড করুন"; exit 1; }
      bash bookshelf-icons.sh
-     test -f bookshelf-extras.sh || { echo "bookshelf-extras.sh ফাইলটি রিপোজিটরির মূল ফোল্ডারে আপলোড করুন"; exit 1; }
-     bash bookshelf-extras.sh
+     test -f bookshelf-phn-extras.sh || { echo "bookshelf-phn-extras.sh ফাইলটি রিপোজিটরির মূল ফোল্ডারে আপলোড করুন"; exit 1; }
+     bash bookshelf-phn-extras.sh
      cat > app/src/main/java/com/boighor/app/InfoPage.java <<'BOOKSHELF_EOF'
      package com.boighor.app;
 
