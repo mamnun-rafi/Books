@@ -5559,7 +5559,8 @@ row.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1f));
 if (single) {
     fitOneLine(t, 15, 11);
 }
-if (!bare && i != bareAt && icon != IconView.BACK && icon != IconView.CANCELX) {   // "ফিরে যান" ও "বাতিল" সারিতে ডানের › থাকে না
+if ((!bare && i != bareAt && icon != IconView.BACK && icon != IconView.CANCELX)
+        || items[i].equals(Lang.t("Move To Another Category", "অন্য বিভাগে নিন"))) {   // "ফিরে যান" ও "বাতিল" সারিতে ডানের › থাকে না
     row.addView(txt(a, "›", 22, p.sub, false));
 }
 row.setOnClickListener(v -> {
