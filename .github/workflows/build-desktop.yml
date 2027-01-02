@@ -354,12 +354,30 @@ jobs:
 
           const has = (store, at, title) => !!at && store.books().some((b) => !b.trashed && b.cat === at.cat && (b.fo || '') === at.fo && b.title === title);
 
-          async function importFromDrive({ store, api, picks, tmpRoot, signal, progress }) {
-            const files = new Map();
+          async function importFromDrive({ ask = async () => 'skip', store, api, picks, tmpRoot, signal, progress }) {
+            const files = new Map(), infos = new Map();
+            const infoOf = async (id) => {
+              if (!id || !api.infoFiles) return null;
+              if (!infos.has(id)) {
+                const f = (await api.infoFiles(id))[0];
+                infos.set(id, f ? require('./folderimport').parse(await api.readText(f.id)) : null);
+              }
+              return infos.get(id);
+            };
+            const step = async (d) => {
+              const i = await infoOf(d.id), known = d.ord >= 0 && d.ord < 1e9;
+              return { name: i && i.name && !known ? i.name : d.name, folder: d.folder, ord: known || !i ? d.ord : i.ord };
+            };
             const collect = async (n, up) => {
               if (signal.aborted) return;
-              if (!n.dir) { files.set(n.id, { id: n.id, name: n.name, ord: n.ord, up }); return; }
-              const next = up.concat({ name: n.name, folder: n.folder, ord: n.ord });
+              if (!n.dir) {
+                const own = await infoOf(up.length && up[up.length - 1].id), known = own && own.titles[n.name] !== undefined;
+                const path0 = [];
+                for (const d of up) path0.push(await step(d));
+                files.set(n.id, { id: n.id, size: n.size, title: known ? own.titles[n.name] : titleOf(n.name), ord: n.ord >= 0 && n.ord < 1e9 ? n.ord : known ? own.ords[n.name] : -1, up: path0 });
+                return;
+              }
+              const next = up.concat({ id: n.id, name: n.name, folder: n.folder, ord: n.ord });
               for (const k of await api.children(n.id)) await collect(k, next);
             };
             const dir = fs.mkdtempSync(path.join(tmpRoot, 'bshelf-'));
@@ -370,21 +388,26 @@ jobs:
               let i = 0;
               for (const f of files.values()) {
                 if (signal.aborted) break;
-                const title = titleOf(f.name);
-                progress({ i: i++, total: files.size, name: title });
-                if (has(store, place(store, f.up, false), title)) { skip++; continue; }
+                const title = f.title;
+                const n = i++, send = (percent) => progress({ i: n, total: files.size, name: title, percent });
+                send(0);
+                const at = place(store, f.up, false);
+                const old = has(store, at, title) && store.books().find((b) => !b.trashed && b.cat === at.cat && (b.fo || '') === at.fo && b.title === title);
+                const choice = old ? await ask(title) : 'add';
+                if (choice === 'skip') { skip++; continue; }
                 const out = path.join(dir, i + '.pdf');
-                try { await api.download(f.id, out, undefined, undefined, signal); got.push({ f, title, out }); }
+                try { await api.download(f.id, out, undefined, ((sum) => (more) => { sum += more; if (f.size) send(Math.min(99, Math.floor(sum * 100 / f.size))); })(0), signal); got.push({ f, title, out, old: choice === 'replace' ? old : null }); }
                 catch (e) { if (!signal.aborted) { failed++; error = e.message; } }
               }
               if (signal.aborted) return { cancelled: true };
               const fresh = new Map();
-              for (const { f, title, out } of got) {
+              for (const { f, title, out, old } of got) {
                 try {
                   const at = place(store, f.up, true, fresh);
                   const b = await store.addBook(out, at.cat);
                   store.rename(b.id, title);
-                  store.moveBook(b.id, at.cat, at.fo, ordOf(f));
+                  store.moveBook(b.id, at.cat, at.fo, old ? old.o : ordOf(f));
+                  if (old) store.trash(old.id);
                   added.push({ id: b.id, title });
                 } catch (e) { failed++; error = e.message; }
               }
@@ -483,12 +506,12 @@ jobs:
               async children(parent) {
                 const out = []; let pageToken = '';
                 do {
-                  const q = new URLSearchParams({ q: "'" + String(parent).replace(/['\\]/g, '') + "' in parents and trashed=false", pageSize: '1000', fields: 'nextPageToken,files(id,name,mimeType,appProperties)' });
+                  const q = new URLSearchParams({ q: "'" + String(parent).replace(/['\\]/g, '') + "' in parents and trashed=false", pageSize: '1000', fields: 'nextPageToken,files(id,name,mimeType,size,appProperties)' });
                   if (pageToken) q.set('pageToken', pageToken);
                   const j = await (await this._req(this.ep.api + '/drive/v3/files?' + q, { method: 'GET' })).json();
                   for (const f of j.files || []) {
                     const dir = f.mimeType === 'application/vnd.google-apps.folder', p = f.appProperties || {};
-                    if (dir || f.mimeType === 'application/pdf') out.push({ id: f.id, name: f.name, dir, folder: p.kind === 'folder', ord: p.ord === undefined ? 1e9 : Number(p.ord) });
+                    if (dir || f.mimeType === 'application/pdf') out.push({ id: f.id, name: f.name, dir, size: Number(f.size || 0), folder: p.kind === 'folder', ord: p.ord === undefined ? 1e9 : Number(p.ord) });
                   }
                   pageToken = j.nextPageToken || '';
                 } while (pageToken);
@@ -502,7 +525,29 @@ jobs:
                   body: JSON.stringify({ name, parents: [parent], mimeType: 'application/vnd.google-apps.folder', appProperties }) });
                 return (await res.json()).id;
               }
-              async booksRoot() {
+              async setOrd(id, ord) {
+              await this._req(this.ep.api + '/drive/v3/files/' + encodeURIComponent(id), { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ appProperties: { ord: ord === null ? null : String(ord) } }) });
+            }
+            async infoFiles(dir) {
+              const q = new URLSearchParams({ q: "'" + String(dir).replace(/['\\]/g, '') + "' in parents and trashed=false and name contains 'bookshelf-info'", fields: 'files(id,name)' });
+              const j = await (await this._req(this.ep.api + '/drive/v3/files?' + q, { method: 'GET' })).json();
+              return (j.files || []).filter((f) => f.name.startsWith('bookshelf-info') && f.name.endsWith('.txt'));
+            }
+            async readText(id) {
+              return (await this._req(this.ep.api + '/drive/v3/files/' + encodeURIComponent(id) + '?alt=media', { method: 'GET' })).text();
+            }
+            async writeInfo(dir, now) {
+              const old = (await this.infoFiles(dir))[0];
+              if (old) {
+                const was = require('./folderimport').parse(await this.readText(old.id));
+                now.titles = Object.assign(was.titles, now.titles); now.ords = Object.assign(was.ords, now.ords);
+              }
+              const text = require('./exporter').infoText(now.kind, now.name, now.ord,
+                Object.keys(now.titles).map((f) => [now.ords[f] >= 0 ? now.ords[f] : -1, f, now.titles[f]]));
+              await this.upload('bookshelf-info.txt', old ? old.id : null, Buffer.from(text), 'text/plain', null, undefined, dir);
+            }
+            async booksRoot() {
                 const top = (await this.children('root')).find((x) => x.dir && x.name === 'Books');
                 return top ? top.id : null;
               }
@@ -834,6 +879,282 @@ jobs:
 
           module.exports = { DriveAuth, AuthError, createVault, SCOPE };
           BSHELF_EOF
+          cat > src/main/exporter.js <<'BSHELF_EOF'
+          'use strict';
+          // ZIP with folders + bookshelf-info.txt (phone ZipJob + FolderPlan), no compression
+          const fs = require('fs');
+          const path = require('path');
+          const zlib = require('zlib');
+          const INFO = 'bookshelf-info.txt';
+
+          const safe = (s) => {
+            let r = String(s).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().replace(/^[.\s]+|[.\s]+$/g, '');
+            while (Buffer.byteLength(r) > 180) r = Array.from(r).slice(0, -1).join('').trim();
+            return r || 'book';
+          };
+          const unique = (used, base, ext) => {
+            let n = base + ext;
+            for (let i = 2; used.has(n.toLowerCase()); i++) n = base + ' (' + i + ')' + ext;
+            used.add(n.toLowerCase());
+            return n;
+          };
+          const order = (l) => l.slice().sort((a, b) => (a.o >= 0 ? a.o : 1e9) - (b.o >= 0 ? b.o : 1e9));
+          const line = (s) => String(s).replace(/[\t\r\n]/g, ' ');
+
+          const infoText = (kind, name, ord, books) =>
+            '# Book Shelf — ফোল্ডারের তথ্য। এই ফাইলটি মুছবেন না বা বদলাবেন না।\n' +
+            '# আবার অ্যাপে আনতে: ＋ চাপুন → "বই যোগ করুন" চেপে ধরুন → "বইয়ের ফোল্ডার যোগ করুন"\n' +
+            '# → ফোল্ডার বা ZIP ফাইল বাছুন। বিভাগ, ভিতরের ফোল্ডার আর বই আগের মতোই সাজবে।\n' +
+            '# To import again: tap ＋ → press and hold "Add Books" → "Add Books Folder"\n' +
+            '# → choose this folder or the ZIP file. Do not edit or delete this file.\n' +
+            'kind=' + kind + '\nname=' + line(name) + '\nord=' + ord + '\n' +
+            books.map((x) => 'book=' + x[0] + '\t' + line(x[1]) + '\t' + line(x[2]) + '\n').join('');
+
+          function stepsOf(store, b) {
+            const cats = store.cats(), folders = store.folders(), c = [], f = [];
+            for (let x = cats.find((k) => k.id === b.cat); x && !c.includes(x); x = cats.find((k) => k.id === x.parent)) c.unshift(x);
+            for (let x = folders.find((k) => k.id === b.fo); x && !f.includes(x); x = folders.find((k) => k.id === x.parent)) f.unshift(x);
+            return c.map((x) => ({ name: x.name, kind: 'category', ord: order(cats.filter((k) => (k.parent || '') === (x.parent || ''))).indexOf(x) }))
+              .concat(f.map((x) => ({ name: x.name, kind: 'folder', ord: x.o >= 0 ? x.o : -1 })));
+          }
+
+          function plan(store, books) {
+            const dir = (p, kind, name, ord) => ({ path: p, kind, name, ord, books: [], kids: new Map(), used: new Set([INFO]) });
+            const dirs = [dir('', 'root', '', -1)], files = [];
+            for (const b of books) {
+              let at = dirs[0];
+              for (const st of stepsOf(store, b)) {
+                const key = st.kind + '\t' + st.name;
+                let next = at.kids.get(key);
+                if (!next) {
+                  const disk = unique(at.used, safe(st.name), '');
+                  next = dir(at.path ? at.path + '/' + disk : disk, st.kind, st.name, st.ord);
+                  at.kids.set(key, next); dirs.push(next);
+                }
+                at = next;
+              }
+              const file = unique(at.used, safe(b.title).replace(/\.pdf$/i, ''), '.pdf');
+              at.books.push([b.o >= 0 ? b.o : -1, file, b.title]);
+              files.push({ name: (at.path ? at.path + '/' : '') + file, title: b.title, src: store.pdfPath(b.id) });
+            }
+            const infos = dirs.map((d) => ({
+              name: (d.path ? d.path + '/' : '') + INFO,
+              text: infoText(d.kind, d.name, d.ord, d.books),
+            }));
+            return { infos, files };
+          }
+
+          /** out: full .zip path. step(i, total, title, percent); stopped() -> true cancels. */
+          async function writeZip(store, books, out, root, step, stopped) {
+            const { infos, files } = plan(store, books);
+            if (files.reduce((n, f) => n + fs.statSync(f.src).size, 0) > 0xFFF00000) throw new Error('over 4 GB');
+            const z = await fs.promises.open(out, 'wx'), central = [];
+            let pos = 0;
+            const put = async (buf) => { await z.write(buf, 0, buf.length, pos); pos += buf.length; };
+            const entry = async (name, body) => {
+              const n = Buffer.from(root + '/' + name), at = pos, head = Buffer.alloc(30);
+              head.writeUInt32LE(0x04034b50, 0); head.writeUInt16LE(20, 4); head.writeUInt16LE(0x800, 6);
+              head.writeUInt32LE(0x00210000, 10); head.writeUInt16LE(n.length, 26);
+              await put(head); await put(n);
+              let crc = 0, size = 0;
+              await body(async (chunk) => { crc = zlib.crc32(chunk, crc); size += chunk.length; await put(chunk); });
+              const fix = Buffer.alloc(12);
+              fix.writeUInt32LE(crc >>> 0, 0); fix.writeUInt32LE(size, 4); fix.writeUInt32LE(size, 8);
+              await z.write(fix, 0, 12, at + 14);
+              const c = Buffer.alloc(46);
+              c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); head.copy(c, 6, 4, 14); fix.copy(c, 16);
+              c.writeUInt16LE(n.length, 28); c.writeUInt32LE(at, 42);
+              central.push(c, n);
+            };
+            try {
+              for (const f of infos) await entry(f.name, (write) => write(Buffer.from(f.text)));
+              for (let i = 0; i < files.length; i++) {
+                const f = files[i], total = fs.statSync(f.src).size || 1;
+                await entry(f.name, async (write) => {
+                  let done = 0;
+                  for await (const chunk of fs.createReadStream(f.src, { highWaterMark: 1 << 20 })) {
+                    if (stopped()) throw new Error('cancelled');
+                    await write(chunk); done += chunk.length;
+                    step(i, files.length, f.title, Math.floor(done * 100 / total));
+                  }
+                });
+              }
+              const start = pos, dirBytes = Buffer.concat(central), end = Buffer.alloc(22);
+              await put(dirBytes);
+              end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(central.length / 2, 8); end.writeUInt16LE(central.length / 2, 10);
+              end.writeUInt32LE(dirBytes.length, 12); end.writeUInt32LE(start, 16);
+              await put(end);
+              await z.close();
+            } catch (e) {
+              await z.close().catch(() => {});
+              fs.rmSync(out, { force: true });
+              throw e;
+            }
+          }
+
+          const zipName = () => {
+            const d = new Date(), p = (n) => String(n).padStart(2, '0');
+            return 'Book Shelf ' + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + '-' + p(d.getMinutes()) + '-' + p(d.getSeconds());
+          };
+
+          module.exports = { writeZip, zipName, infoText };
+          BSHELF_EOF
+          cat > src/main/folderimport.js <<'BSHELF_EOF'
+          'use strict';
+          // phone FolderImport + FolderPlan.parse/place: a folder or ZIP becomes categories, folders and books
+          const fs = require('fs');
+          const path = require('path');
+          const zlib = require('zlib');
+          const { pipeline } = require('stream/promises');
+          const { place } = require('./driveimport');
+
+          const isInfo = (n) => n.startsWith('bookshelf-info') && n.endsWith('.txt');
+          function parse(text) {
+            const r = { kind: '', name: '', ord: -1, titles: {}, ords: {} };
+            for (const l of String(text).split(/\r?\n/)) {
+              if (l.startsWith('kind=')) r.kind = l.slice(5).trim();
+              else if (l.startsWith('name=')) r.name = l.slice(5);
+              else if (l.startsWith('ord=')) r.ord = parseInt(l.slice(4), 10);
+              else if (l.startsWith('book=')) {
+                const p = l.slice(5).split('\t');
+                if (p.length === 3) { r.titles[p[1]] = p[2]; r.ords[p[1]] = parseInt(p[0], 10); }
+              }
+            }
+            return r;
+          }
+          function addInfo(f, at, text) {
+            const now = parse(text), old = f.infos.get(at);
+            if (old) { Object.assign(now.titles, old.titles); Object.assign(now.ords, old.ords); }
+            f.infos.set(at, now);
+          }
+
+          // ZIP central directory (stored and deflate, under 4 GB)
+          function zipEntries(file) {
+            const fd = fs.openSync(file, 'r');
+            try {
+              const size = fs.fstatSync(fd).size;
+              const read = (at, n) => { const b = Buffer.alloc(n); fs.readSync(fd, b, 0, n, at); return b; };
+              const tail = read(Math.max(0, size - 65557), Math.min(size, 65557));
+              const e = tail.lastIndexOf(Buffer.from([0x50, 0x4b, 5, 6]));
+              if (e < 0) throw new Error('not a ZIP file');
+              const count = tail.readUInt16LE(e + 10), start = tail.readUInt32LE(e + 16);
+              if (count === 0xFFFF || start === 0xFFFFFFFF) throw new Error('ZIP is too large');
+              const dir = read(start, tail.readUInt32LE(e + 12)), out = [];
+              for (let i = 0, p = 0; i < count; i++) {
+                const len = dir.readUInt16LE(p + 28), at = dir.readUInt32LE(p + 42), head = read(at, 30);
+                out.push({ name: dir.toString('utf8', p + 46, p + 46 + len), method: dir.readUInt16LE(p + 10), packed: dir.readUInt32LE(p + 20),
+                  size: dir.readUInt32LE(p + 24), locked: !!(dir.readUInt16LE(p + 8) & 1), data: at + 30 + head.readUInt16LE(26) + head.readUInt16LE(28) });
+                p += 46 + len + dir.readUInt16LE(p + 30) + dir.readUInt16LE(p + 32);
+              }
+              return out;
+            } finally { fs.closeSync(fd); }
+          }
+          async function unzip(file, en, out) {
+            if (en.locked || (en.method !== 0 && en.method !== 8)) throw new Error('cannot open this ZIP entry');
+            if (!en.packed) { fs.writeFileSync(out, ''); return; }
+            const steps = [fs.createReadStream(file, { start: en.data, end: en.data + en.packed - 1 })];
+            if (en.method === 8) steps.push(zlib.createInflateRaw());
+            await pipeline(...steps, fs.createWriteStream(out));
+            if (fs.statSync(out).size !== en.size) throw new Error('incomplete copy');
+          }
+
+          function scan(src, zip) {
+            const f = { src, zip, picked: path.basename(src).replace(/\.zip$/i, ''), pdfs: [], infos: new Map(), other: false };
+            if (zip) {
+              for (const en of zipEntries(src)) {
+                if (en.name.endsWith('/') || en.name.startsWith('__MACOSX')) continue;
+                const dirs = en.name.split('/'), name = dirs.pop();
+                if (isInfo(name)) {
+                  if (en.size < 2e6 && !en.locked) {
+                    const fd = fs.openSync(src, 'r'), b = Buffer.alloc(en.packed);
+                    fs.readSync(fd, b, 0, en.packed, en.data); fs.closeSync(fd);
+                    addInfo(f, dirs.join('/'), (en.method === 8 ? zlib.inflateRawSync(b) : b).toString('utf8'));
+                  }
+                } else if (/\.pdf$/i.test(name) && !name.startsWith('._')) f.pdfs.push({ dirs, name, en });
+                else if (!name.startsWith('._') && name !== '.DS_Store') f.other = true;
+              }
+              const top = f.pdfs[0] && f.pdfs[0].dirs[0];
+              if (!f.infos.size && top !== undefined && f.pdfs.every((p) => p.dirs[0] === top)) {
+                f.picked = top;
+                for (const p of f.pdfs) p.dirs.shift();
+              }
+            } else {
+              const walk = (at, dirs) => {
+                if (dirs.length > 30) return;
+                for (const d of fs.readdirSync(at, { withFileTypes: true })) {
+                  const full = path.join(at, d.name);
+                  if (d.isDirectory()) walk(full, dirs.concat(d.name));
+                  else if (d.isFile() && isInfo(d.name)) addInfo(f, dirs.join('/'), fs.readFileSync(full, 'utf8'));
+                  else if (d.isFile() && /\.pdf$/i.test(d.name)) f.pdfs.push({ dirs, name: d.name, full });
+                }
+              };
+              walk(src, []);
+            }
+            f.needsChoice = f.pdfs.some((p) => p.dirs.some((_, i) => !f.infos.has(p.dirs.slice(0, i + 1).join('/'))));
+            return f;
+          }
+
+          function stepsFor(f, dirs, sub, loose) {
+            let steps = [], inFolder = false;
+            for (let i = 0; i <= dirs.length; i++) {
+              const disk = i === 0 ? f.picked : dirs[i - 1], info = f.infos.get(dirs.slice(0, i).join('/'));
+              if (info && info.kind === 'root') { steps = []; inFolder = false; continue; }
+              const folder = !steps.length ? false : inFolder ? true : info && info.kind ? info.kind === 'folder' : sub;
+              inFolder = folder;
+              steps.push({ name: (info && info.name) || disk, folder, ord: info ? info.ord : -1 });
+            }
+            return steps.length ? steps : [{ name: loose, folder: false, ord: -1 }];
+          }
+
+          /** Copy everything out first, then change the library, so Cancel leaves it unchanged. */
+          async function run(f, { store, sub, loose, ask, step, stopped, tmpRoot }) {
+            const list = f.pdfs.map((p) => {
+              const info = f.infos.get(p.dirs.join('/')), known = info && info.titles[p.name] !== undefined;
+              return { p, up: stepsFor(f, p.dirs, sub, loose), title: known ? info.titles[p.name] : p.name.slice(0, -4).trim(), ord: known ? info.ords[p.name] : -1 };
+            });
+            const key = (x) => x.p.dirs.concat(x.p.name).join('/');
+            list.sort((a, b) => a.ord - b.ord || key(a).localeCompare(key(b), undefined, { numeric: true, sensitivity: 'base' }));
+            const dir = fs.mkdtempSync(path.join(tmpRoot, 'bshelf-')), got = [], added = [], used = [];
+            let skip = 0, failed = 0, error = '';
+            try {
+              for (const [i, x] of list.entries()) {
+                if (stopped()) return { cancelled: true };
+                step(i, list.length, x.title, 0);
+                const at = place(store, x.up, false);
+                const old = at && store.books().find((b) => !b.trashed && b.cat === at.cat && (b.fo || '') === at.fo && b.title === x.title);
+                const choice = old ? await ask(x.title) : 'add';
+                if (choice === 'skip') { skip++; continue; }
+                try {
+                  const out = path.join(dir, i + '.pdf');
+                  if (f.zip) await unzip(f.src, x.p.en, out); else await fs.promises.copyFile(x.p.full, out);
+                  got.push({ x, out, old: choice === 'replace' ? old : null });
+                  step(i, list.length, x.title, 100);
+                } catch (e) { failed++; error = e.message; }
+              }
+              if (stopped()) return { cancelled: true };
+              const fresh = new Map();
+              for (const { x, out, old } of got) {
+                try {
+                  const at = place(store, x.up, true, fresh), b = await store.addBook(out, at.cat);
+                  const ord = old ? old.o : x.ord;
+                  store.rename(b.id, x.title);
+                  store.moveBook(b.id, at.cat, at.fo, ord >= 0 ? ord : -1);
+                  if (old) store.trash(old.id);
+                  added.push({ id: b.id, title: x.title });
+                  if (x.p.full) used.push(x.p.full);
+                } catch (e) { failed++; error = e.message; }
+              }
+              for (const parent of new Set([...fresh.keys()].map((id) => store.cat(id).parent))) {
+                const now = store.children(parent), rank = (c) => (fresh.has(c.id) ? fresh.get(c.id) : now.indexOf(c));
+                store.setOrder(now.slice().sort((a, b) => rank(a) - rank(b)).map((c) => c.id));
+              }
+              if (f.zip && !f.other && added.length === list.length) used.push(f.src);
+              return { added, skip, failed, error, used };
+            } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+          }
+
+          module.exports = { scan, run, parse, isInfo };
+          BSHELF_EOF
           cat > src/main/main.js <<'BSHELF_EOF'
           'use strict';
           const { app, BrowserWindow, ipcMain, dialog, Menu, nativeTheme, safeStorage, shell } = require('electron');
@@ -844,6 +1165,10 @@ jobs:
           const { PageSizes } = require('./pagesizes');
           const { DriveService } = require('./drive');
           const { importFromDrive } = require('./driveimport');
+          const { writeZip, zipName } = require('./exporter');
+          const folders = require('./folderimport');
+          let found = null, dupAll = null, dupDone = null;
+          let stopExport = false;
 
           let win = null;
           let settings = null;
@@ -933,16 +1258,20 @@ jobs:
             ipcMain.handle('drive:cancel', () => { if (job) job.abort(); });
             ipcMain.handle('drive:import', async (e, picks) => {
               const ctl = job = new AbortController();
-              const r = await importFromDrive({ store: need(), api: drive.api, picks, tmpRoot: app.getPath('temp'), signal: ctl.signal,
+              const r = await importFromDrive({ ask: (dupAll = null, askDup(e.sender)), store: need(), api: drive.api, picks, tmpRoot: app.getPath('temp'), signal: ctl.signal,
                 progress: (p) => e.sender.send('drive:progress', p) });
               if (r.added && r.added.length) drive.touch();
               return r;
             });
             ipcMain.handle('drive:export', async (e, ids) => {
-              const ctl = job = new AbortController(), made = [];
+              const ctl = job = new AbortController(), made = [], oldOrds = [];
+              const notes = new Map();
+              const note = (id, kind, name, ord) => { const n = notes.get(id) || { titles: {}, ords: {} }; Object.assign(n, { kind, name, ord }); notes.set(id, n); return n; };
+              const saveOrd = async (hit, ord) => { if (ord >= 0 && hit.ord !== ord) { await drive.api.setOrd(hit.id, ord); oldOrds.push([hit.id, hit.ord]); } };
               const mkdir = async (...a) => { const id = await drive.api.makeDir(...a); made.push(id); return id; };
               const s = need(), top = await drive.api.booksRoot() || await mkdir('Books', 'root', false, -1);
               let ok = 0, skip = 0, failed = 0, error = '';
+              note(top, 'root', '', -1);
               for (const [n, id] of ids.entries()) {
                 if (ctl.signal.aborted) break;
                 try {
@@ -952,14 +1281,24 @@ jobs:
                   let parent = top;
                   for (const step of s.path(b.cat).map((c) => ({ name: c.name, folder: false, ord: s.siblings(c.id).findIndex((x) => x.id === c.id) })).concat(chain)) {
                     const hit = (await drive.api.children(parent)).find((k) => k.dir && k.folder === step.folder && k.name === step.name);
+                    if (hit) await saveOrd(hit, step.ord);
                     parent = hit ? hit.id : await mkdir(step.name, parent, step.folder, step.ord);
+                    note(parent, step.folder ? 'folder' : 'category', step.name, step.ord >= 0 ? step.ord : -1);
                   }
                   const name = String(b.title).replace(/\.pdf$/i, '') + '.pdf';
-                  if ((await drive.api.children(parent)).some((k) => !k.dir && k.name === name)) { skip++; continue; }
-                  made.push((await drive.api.upload(name, null, s.pdfPath(id), 'application/pdf', null, ctl.signal, parent)).id); ok++;
+                  const info = notes.get(parent), ord = b.o >= 0 ? b.o : -1;
+                  info.titles[name] = b.title; info.ords[name] = ord;
+                  const same = (await drive.api.children(parent)).find((k) => !k.dir && k.name === name);
+                  if (same) { await saveOrd(same, ord); skip++; continue; }
+                  made.push((await drive.api.upload(name, null, s.pdfPath(id), 'application/pdf', ((sum) => (more) => { sum += more; e.sender.send('drive:progress', { i: n, total: ids.length, name: b.title, percent: Math.min(99, Math.floor(sum * 100 / (fs.statSync(s.pdfPath(id)).size || 1))) }); })(0), ctl.signal, parent)).id); ok++;
+                  if (ord >= 0) await drive.api.setOrd(made[made.length - 1], ord);
                 } catch (err) { if (!ctl.signal.aborted) { failed++; error = err.message; } }
               }
+              for (const [dir, info] of ctl.signal.aborted ? [] : notes) {
+                try { await drive.api.writeInfo(dir, info); } catch (err) { error = 'Folder info was not saved: ' + err.message; }
+              }
               if (ctl.signal.aborted) {
+                for (const [x, ord] of oldOrds) { try { await drive.api.setOrd(x, ord < 1e9 ? ord : null); } catch (_) {} }
                 let left = 0;
                 for (const x of made.reverse()) { try { await drive.api.remove(x); } catch (_) { left++; } }
                 return { cancelled: true, left };
@@ -971,14 +1310,62 @@ jobs:
               if (reveal && r.last) shell.showItemInFolder(r.last);
               return r;
             });
-            ipcMain.handle('lib:share', async (_e, ids) => {
+            async function zipTo(e, ids, dir) {
+            stopExport = false;
+            const store = need(), books = ids.map((id) => store.book(id)).filter((x) => x && fs.existsSync(store.pdfPath(x.id)));
+            if (!books.length) return { ok: 0, failed: ids.length };
+            const root = zipName(), out = path.join(dir, root + '.zip');
+            try {
+              await writeZip(store, books, out, root, (i, total, name, percent) => e.sender.send('export:progress', { i, total, name, percent }), () => stopExport);
+            } catch (err) { return { ok: 0, failed: ids.length, cancelled: stopExport, error: stopExport ? '' : err.message }; }
+            return { ok: books.length, failed: ids.length - books.length, path: out, name: root + '.zip' };
+          }
+          ipcMain.handle('lib:exportZip', (e, ids) => zipTo(e, ids, app.getPath('downloads')));
+          ipcMain.handle('lib:exportFiles', async (e, ids) => {
+            stopExport = false;
+            const made = [];
+            let failed = 0;
+            for (let i = 0; i < ids.length && !stopExport; i++) {
+              const b = need().book(ids[i]), name = b ? b.title : '';
+              const step = (percent) => e.sender.send('export:progress', { i, total: ids.length, name, percent });
+              step(0);
+              let out = '';
+              try {
+                const src = need().pdfPath(ids[i]), size = fs.statSync(src).size || 1;
+                const path0 = need().exportPath(ids[i], app.getPath('downloads'));
+                const to = await fs.promises.open(path0, 'wx');
+                out = path0;
+                try {
+                  let done = 0;
+                  for await (const chunk of fs.createReadStream(src, { highWaterMark: 1 << 20 })) {
+                    if (stopExport) break;
+                    await to.writeFile(chunk); done += chunk.length;
+                    step(Math.floor(done * 100 / size));
+                  }
+                } finally { await to.close(); }
+                made.push(out);
+              } catch (_) {
+                failed++;
+                if (out) fs.rmSync(out, { force: true });
+              }
+            }
+            if (stopExport) { for (const f of made) fs.rmSync(f, { force: true }); return { cancelled: true }; }
+            return { ok: made.length, failed };
+          });
+          ipcMain.handle('lib:exportCancel', () => { stopExport = true; });
+          ipcMain.handle('lib:share', async (e, ids, asZip) => {
             const root = path.join(app.getPath('temp'), 'bookshelf-share');
             try { fs.rmSync(root, { recursive: true, force: true }); } catch (_) {}
             const dir = path.join(root, String(Date.now()));
             fs.mkdirSync(dir, { recursive: true });
             const files = [];
             let failed = 0;
-            for (const id of ids) {
+            if (asZip) {
+              const z = await zipTo(e, ids, dir);
+              if (z.cancelled || z.error) return Object.assign({ ok: 0 }, z);
+              if (z.ok) files.push(z.path);
+              failed = z.failed;
+            } else for (const id of ids) {
               const r = need().exportBooks([id], dir);
               if (r.ok) files.push(r.last); else failed++;
             }
@@ -1010,6 +1397,36 @@ jobs:
               need().emptyTrash();
               ids.forEach((id) => sizes.remove(id));
               drive.touch();
+            });
+            // same name found: ask the window (phone Dup)
+            const askDup = (sender) => async (title) => {
+              if (dupAll) return dupAll;
+              const [choice, all] = await new Promise((done) => { dupDone = done; sender.send('import:dup', title); });
+              if (all) dupAll = choice;
+              return choice;
+            };
+            ipcMain.handle('lib:dupAnswer', (_e, choice, all) => { if (dupDone) dupDone([choice, all]); dupDone = null; });
+            ipcMain.handle('lib:scanImport', async (_e, zip) => {
+              const r = await dialog.showOpenDialog(win, zip ? { properties: ['openFile'], filters: [{ name: 'ZIP', extensions: ['zip'] }] } : { properties: ['openDirectory'] });
+              if (r.canceled) return null;
+              const src = r.filePaths[0], rel = path.relative(settings.get().folder, src);
+              if (!rel.startsWith('..') && !path.isAbsolute(rel)) return { error: 'library' };
+              try { found = folders.scan(src, zip); } catch (e) { return { error: e.message }; }
+              return { count: found.pdfs.length, needsChoice: found.needsChoice };
+            });
+            ipcMain.handle('lib:runImport', async (e, sub, loose) => {
+              stopExport = false; dupAll = null;
+              let r;
+              try {
+                r = await folders.run(found, { store: need(), sub, loose, ask: askDup(e.sender), stopped: () => stopExport, tmpRoot: app.getPath('temp'),
+                  step: (i, total, name, percent) => e.sender.send('export:progress', { i, total, name, percent }) });
+              } catch (err) { return { error: err.message }; }
+              if (r.cancelled) return r;
+              // phone moves the originals into the app; on PC they go to the Recycle Bin
+              let kept = 0;
+              for (const file of r.used) { try { await shell.trashItem(file); } catch (_) { kept++; } }
+              if (r.added.length) drive.touch();
+              return Object.assign(r, { kept });
             });
             ipcMain.handle('lib:otherName', () => need().otherName());
 
@@ -1117,10 +1534,11 @@ jobs:
             folder: { defaultPath: inv('folder:default'), choose: inv('folder:choose'), use: inv('folder:use') },
             lib: {
               get: inv('lib:get'), addCat: inv('lib:addCat'), removeCat: inv('lib:removeCat'),
-              rename: inv('lib:rename'), moveBook: inv('lib:moveBook'), moveFolder: inv('lib:moveFolder'), exportBooks: inv('lib:export'), shareBooks: inv('lib:share'), manual: inv('manual:read'), driveBrowse: inv('drive:browse'), driveImport: inv('drive:import'), driveExport: inv('drive:export'), driveCancel: inv('drive:cancel'),
+              rename: inv('lib:rename'), moveBook: inv('lib:moveBook'), moveFolder: inv('lib:moveFolder'), exportBooks: inv('lib:export'), shareBooks: inv('lib:share'), exportZip: inv('lib:exportZip'), exportCancel: inv('lib:exportCancel'), exportFiles: inv('lib:exportFiles'), onExportProgress: (fn) => { const h = (_e, p) => fn(p); ipcRenderer.on('export:progress', h); return () => ipcRenderer.removeListener('export:progress', h); }, manual: inv('manual:read'), driveBrowse: inv('drive:browse'), driveImport: inv('drive:import'), driveExport: inv('drive:export'), driveCancel: inv('drive:cancel'),
             onDriveProgress: (fn) => { const h = (_e, p) => fn(p); ipcRenderer.on('drive:progress', h); return () => ipcRenderer.removeListener('drive:progress', h); }, setOrder: inv('lib:setOrder'), renameCat: inv('lib:renameCat'), addFolder: inv('lib:addFolder'), renameFolder: inv('lib:renameFolder'), removeFolder: inv('lib:removeFolder'), setLast: inv('lib:setLast'), trash: inv('lib:trash'),
               restore: inv('lib:restore'), deleteForever: inv('lib:deleteForever'), emptyTrash: inv('lib:emptyTrash'),
-              otherName: inv('lib:otherName'), pickPdfs: inv('lib:pickPdfs'), addBooks: inv('lib:addBooks'),
+              otherName: inv('lib:otherName'), scanImport: inv('lib:scanImport'), runImport: inv('lib:runImport'), dupAnswer: inv('lib:dupAnswer'),
+              onDup: (fn) => ipcRenderer.on('import:dup', (_e, title) => fn(title)), pickPdfs: inv('lib:pickPdfs'), addBooks: inv('lib:addBooks'),
               onProgress: (cb) => { const h = (_e, p) => cb(p); ipcRenderer.on('lib:progress', h); return () => ipcRenderer.removeListener('lib:progress', h); },
             },
             book: { pdf: inv('book:pdf') },
@@ -1393,15 +1811,19 @@ jobs:
             }
 
             rename(id, title) { const b = this.book(id); if (!b) return; b.title = title; b.updatedAt = now(); this.save(); }
+            exportPath(id, dir) {
+              const b = this.book(id);
+              const base = (String(b.title).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().slice(0, 150) || 'book').replace(/\.pdf$/i, '');
+              let out = path.join(dir, base + '.pdf');
+              for (let n = 1; fs.existsSync(out); n++) out = path.join(dir, base + ' (' + n + ').pdf');
+              return out;
+            }
             /** phone saveToDownloads(): copy named by title, never overwrites */
             exportBooks(ids, dir) {
               let ok = 0, failed = 0, last = '';
               for (const id of ids) {
                 try {
-                  const b = this.book(id);
-                  const base = (String(b.title).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().slice(0, 150) || 'book').replace(/\.pdf$/i, '');
-                  let out = path.join(dir, base + '.pdf');
-                  for (let n = 1; fs.existsSync(out); n++) out = path.join(dir, base + ' (' + n + ').pdf');
+                  const out = this.exportPath(id, dir);
                   fs.copyFileSync(this.pdfPath(id), out, fs.constants.COPYFILE_EXCL);
                   ok++; last = out;
                 } catch (_) { failed++; }
@@ -2621,7 +3043,7 @@ jobs:
             const inCat = (id) => books.filter((b) => !b.trashed && b.cat === id);
 
             let folders = [], fold = '';
-              let editBar, editing = false, selecting = false; const picked = new Set();
+              let editBar, plusBtn, selectBtn, editing = false, selecting = false; const picked = new Set();
             const folderNow = () => folders.find((x) => x.id === fold && x.cat === sel) || null;
             const folderOf = (b) => (folders.some((x) => x.id === b.fo && x.cat === b.cat) ? b.fo : '');
             async function refresh() { const d = await window.api.lib.get(); folders = d.folders || []; cats = d.cats; books = d.books; }
@@ -2644,7 +3066,11 @@ jobs:
               title.style.color = Palette.c.text;
               title.ondblclick = () => { if (window.Settings) Settings.open(); };   // phone: double-tap the title
               head.appendChild(logo); head.appendChild(title);
-              head.appendChild(iconButton(Icon.PLUS, Lang.t('Add', 'যোগ করুন'), showAddMenu));
+              plusBtn = iconButton(Icon.PLUS, Lang.t('Add', 'যোগ করুন'), showAddMenu);
+              selectBtn = Ui.button(Lang.t('Select', 'সিলেক্ট'), 0);   // edit page only, like the phone
+              selectBtn.style.display = 'none';
+              selectBtn.onclick = () => { selecting = !selecting; picked.clear(); renderBooks(); };
+              head.append(plusBtn, selectBtn);
               root.appendChild(head);
               editBar = document.createElement('div'); editBar.className = 'edit-bar'; root.appendChild(editBar);
               editing = selecting = false; picked.clear();
@@ -2909,6 +3335,60 @@ jobs:
               } finally { pd.dismiss(); }
             }
 
+            // phone: askPhone / askShare
+            async function withZipProgress(title, run, listen = window.api.lib.onExportProgress, cancel = window.api.lib.exportCancel) {
+              let stopping = false, start = 0;
+              const stopNow = () => { stopping = true; pd.set(Lang.t('Cancelling…', 'বাতিল হচ্ছে…'), 0, ''); cancel(); };
+              const pd = Ui.progress(title, () => Ui.confirm({
+                icon: Icon.CANCELX, title: Lang.t('Cancel?', 'বাতিল করবেন?'),
+                msg: Lang.t('Are you sure? All progress will be undone.', 'আপনি কি নিশ্চিত? এ পর্যন্ত যা হয়েছে সব বাদ হয়ে আগের অবস্থায় ফিরে যাবে।'),
+                yes: Lang.t('Yes', 'হ্যাঁ, নিশ্চিত'), strong: true, onYes: stopNow,
+              }));
+              const off = listen((p) => {
+                if (stopping) return;
+                const own = p.percent || 0, all = p.total > 1 ? Math.floor((p.i * 100 + own) / p.total) : own;
+                if (!start) start = Date.now();
+                const spent = Date.now() - start;
+                let eta = '';
+                if (all >= 2 && all < 100 && spent > 2000) {
+                  const sec = Math.floor(spent * (100 - all) / all / 1000) + 1;
+                  eta = sec < 60 ? Lang.num(sec) + Lang.t(' sec left', ' সেকেন্ড বাকি') : Lang.num(Math.ceil(sec / 60)) + Lang.t(' min left', ' মিনিট বাকি');
+                }
+                pd.set(p.total > 1 ? p.name + '  ' + Lang.num(own) + '%' : p.name, all, eta);
+              });
+              try { return await run(); } finally { off(); pd.dismiss(); }
+            }
+            function askPhone(list, clear) {
+              Ui.choose({ headIcon: Icon.DOWNLOAD, title: Lang.t('How to save?', 'কীভাবে সেভ করবেন?'),
+                items: [Lang.t('As Files', 'ফাইল হিসেবে'), Lang.t('As a ZIP (With Folders)', 'ZIP হিসেবে (ফোল্ডারসহ)')], icons: [Icon.BOOK, Icon.ZIP],
+                pick: async (w) => {
+                  if (w === 0) {
+                    const f = await withZipProgress(Lang.t('Downloading…', 'ডাউনলোড হচ্ছে…'), () => window.api.lib.exportFiles(list.map((b) => b.id)));
+                    if (f.cancelled) { Ui.toast(Lang.t('Cancelled.', 'বাতিল করা হয়েছে।'), Ui.OK); return; }
+                    let m = Lang.t(f.ok + (f.ok === 1 ? ' book' : ' books') + ' saved to Downloads.', Lang.num(f.ok) + ' টি বই ডাউনলোড ফোল্ডারে সেভ হয়েছে।');
+                    if (f.failed) m += ' ' + Lang.t(f.failed + ' failed.', Lang.num(f.failed) + ' টি হয়নি।');
+                    Ui.toast(m, f.failed ? Ui.WARN : Ui.OK);
+                    clear(); return;
+                  }
+                  const r = await withZipProgress(Lang.t('Downloading…', 'ডাউনলোড হচ্ছে…'), () => window.api.lib.exportZip(list.map((b) => b.id)));
+                  if (r.cancelled) Ui.toast(Lang.t('Cancelled.', 'বাতিল করা হয়েছে।'), Ui.OK);
+                  else if (!r.ok) Ui.toast(Lang.t('Could not make the ZIP: ', 'ZIP বানানো যায়নি: ') + (r.error || ''), Ui.WARN);
+                  else Ui.toast(Lang.t(r.ok + (r.ok === 1 ? ' book' : ' books') + ' saved to Downloads / ' + r.name + '.', Lang.num(r.ok) + ' টি বই ডাউনলোড / ' + r.name + ' ফাইলে সেভ হয়েছে।')
+                  + (r.failed ? ' ' + Lang.t(r.failed + ' failed.', Lang.num(r.failed) + ' টি হয়নি।') : ''), r.failed ? Ui.WARN : Ui.OK);
+                  if (!r.cancelled) clear();
+                } });
+            }
+            function askShare(list) {
+              Ui.choose({ headIcon: Icon.SEND, title: Lang.t('How to send?', 'কীভাবে পাঠাবেন?'),
+                items: [Lang.t('As a Folder (ZIP)', 'ফোল্ডার আকারে (ZIP)'), Lang.t('As Separate Files', 'আলাদা ফাইল হিসেবে')], icons: [Icon.ZIP, Icon.BOOK],
+                pick: async (w) => {
+                  if (w === 1) { await exportList(list, true); return; }
+                  const r = await withZipProgress(Lang.t('Preparing folder', 'ফোল্ডার তৈরি হচ্ছে'), () => window.api.lib.shareBooks(list.map((b) => b.id), true));
+                  if (r.cancelled) Ui.toast(Lang.t('Cancelled.', 'বাতিল করা হয়েছে।'), Ui.OK);
+                  else if (r.error) Ui.toast(Lang.t('Could not make the ZIP: ', 'ZIP বানানো যায়নি: ') + r.error, Ui.WARN);
+                  else if (!r.ok) Ui.toast(r.noHelper ? Lang.t('Could not open Share', 'শেয়ার খোলা যায়নি') : Lang.t('Book file not found', 'বইয়ের ফাইল পাওয়া যায়নি'), Ui.WARN);
+                } });
+            }
             async function driveExport(list) {
               try {
                 if (!(await driveReady())) return false;
@@ -2919,14 +3399,7 @@ jobs:
               } catch (e) { driveFail(e.message); }
               return false;
             }
-            async function withDriveProgress(title, run) {
-              let stopping = false;
-              const pd = Ui.progress(title, () => Ui.confirm({ icon: Icon.TRASH, title: Lang.t('Cancel?', 'বাতিল করবেন?'),
-                msg: Lang.t('Are you sure? All progress will be undone.', 'আপনি কি নিশ্চিত? এ পর্যন্ত যা হয়েছে সব বাদ হয়ে আগের অবস্থায় ফিরে যাবে।'), yes: Lang.t('Yes', 'হ্যাঁ'), strong: true,
-                onYes: () => { stopping = true; pd.set(Lang.t('Cancelling…', 'বাতিল হচ্ছে…'), 0); window.api.lib.driveCancel(); } }));
-              const off = window.api.lib.onDriveProgress((p) => { if (!stopping) pd.set('(' + Lang.num(p.i + 1) + '/' + Lang.num(p.total) + ') ' + p.name, p.i * 100 / p.total); });
-              try { return await run(); } finally { off(); pd.dismiss(); }
-            }
+            const withDriveProgress = (title, run) => withZipProgress(title, run, window.api.lib.onDriveProgress, window.api.lib.driveCancel);
             const findRow = (b) => listBox.querySelector('.book-row[data-id="' + b.id + '"]');
 
             function openBook(b) {
@@ -2944,7 +3417,7 @@ jobs:
                   else if (w === 1) addBooks();
                   else comingSoon();
                 },
-                longIdx: 0, onLong: showNestedMenu,   // phone: long-press "New category" -> nested option (right-click here)
+                longIdx: [0, 1], onLong: (i) => (i === 0 ? showNestedMenu() : showFolderOption()),   // phone: long-press "New category" -> nested option (right-click here)
               });
             }
             function newCategory(why) {
@@ -2954,11 +3427,7 @@ jobs:
                 onOk: async (name) => { const c = await window.api.lib.addCat(name, ''); await refresh(); select(c.id); },
               });
             }
-            function comingSoon() {
-              const box = document.createElement('div'); box.className = 'coming-soon';
-              box.textContent = Lang.t('Coming soon', 'কামিং সুন');
-              Ui.make(box, true);
-            }
+            function comingSoon() { Ui.toast(Lang.t('Coming soon', 'শীঘ্রই আসছে'), Ui.PLAIN); }
             async function updateApp() {
               const pd = Ui.progress(Lang.t('Update', 'আপডেট'));
               pd.set(Lang.t('Checking for updates…', 'আপডেট খোঁজা হচ্ছে…'), 0);
@@ -2997,6 +3466,40 @@ jobs:
             }
 
             // ---------------------------------------------------------------- add books (multi-select with progress)
+            window.api.lib.onDup(async (title) => window.api.lib.dupAnswer(...await Ui.duplicate(title)));
+            function showFolderOption() {
+              const name = Lang.t('Add Books Folder', 'বইয়ের ফোল্ডার যোগ করুন');
+              Ui.choose({ headIcon: Icon.PLUS, title: Lang.t('Add books', 'বই যোগ করুন'), items: [name], icons: [Icon.FOLDER],
+                pick: () => Ui.choose({ headIcon: Icon.FOLDER, title: name, icons: [Icon.FOLDER, Icon.ZIP],
+                  items: [Lang.t('Choose Folder', 'ফোল্ডার বাছুন'), Lang.t('Choose ZIP File', 'ZIP ফাইল বাছুন')], pick: (w) => addFolderBooks(w === 1) }) });
+            }
+            async function addFolderBooks(zip) {
+              const f = await window.api.lib.scanImport(zip);
+              if (!f) return;
+              if (f.error) { Ui.toast(f.error === 'library' ? Lang.t('Choose a folder outside the library.', 'লাইব্রেরির বাইরের ফোল্ডার বাছুন।') : Lang.t('Could not read it: ', 'পড়া যায়নি: ') + f.error, Ui.WARN); return; }
+              if (!f.count) { Ui.toast(Lang.t('No PDF found there.', 'ওখানে কোনো PDF পাওয়া যায়নি।'), Ui.WARN); return; }
+              const go = async (sub) => {
+                busy = true;
+                try {
+                  const r = await withZipProgress(Lang.t('Adding books', 'বই যোগ হচ্ছে'), () => window.api.lib.runImport(sub, Lang.t('Others', 'অন্যান্য')));
+                  if (r.cancelled) { Ui.toast(Lang.t('Cancelled.', 'বাতিল করা হয়েছে।'), Ui.OK); return; }
+                  if (!r.added) { Ui.toast(Lang.t('Could not read it: ', 'পড়া যায়নি: ') + r.error, Ui.WARN); return; }
+                  const pd = Ui.progress(Lang.t('Adding books', 'বই যোগ হচ্ছে'));
+                  try { await measureAll(r.added, pd); } finally { pd.dismiss(); }
+                  await resume();
+                  const n = r.added.length;
+                  let m = Lang.t(n + (n === 1 ? ' book added.' : ' books added.'), Lang.num(n) + ' টি বই যোগ হয়েছে।');
+                  if (r.skip) m += ' ' + Lang.t(r.skip + ' already there.', Lang.num(r.skip) + ' টি আগে থেকেই আছে।');
+                  if (r.failed) m += ' ' + Lang.t(r.failed + ' failed.', Lang.num(r.failed) + ' টি হয়নি।') + ' ' + r.error;
+                  if (r.kept) m += ' ' + Lang.t(r.kept + ' original file(s) could not be removed.', Lang.num(r.kept) + ' টির আসল ফাইল সরানো যায়নি।');
+                  Ui.toast(m, r.failed ? Ui.WARN : Ui.OK);
+                } finally { busy = false; }
+              };
+              if (f.needsChoice) Ui.choose({ headIcon: Icon.FOLDER, title: Lang.t('Inner folders become', 'ভিতরের ফোল্ডার কী হবে'), icons: [Icon.FOLDER, Icon.FOLDER],
+                items: [Lang.t('Nested Category', 'নেস্টেড বিভাগ'), Lang.t('Folder', 'ফোল্ডার')], pick: (w) => go(w === 1) });
+              else go(false);
+            }
+
             async function addBooks() {
               if (!cat(sel)) { newCategory(Lang.t('Create a category first to keep your books in.', 'বই রাখার জন্য আগে একটি বিভাগ বানান।')); return; }
               const files = await window.api.lib.pickPdfs();
@@ -3173,18 +3676,26 @@ jobs:
             function renderEditBar() {
               editBar.textContent = '';
               editBar.style.display = editing ? '' : 'none';
+              plusBtn.style.display = editing ? 'none' : '';   // + belongs to Home only
+              selectBtn.style.display = editing ? '' : 'none';
               if (!editing) return;
-              const button = (text, fn, cls) => { const b = document.createElement('button'); b.className = 'btn ' + (cls || ''); b.textContent = text; b.onclick = fn; editBar.appendChild(b); };
+              const line = (cls) => { const d = document.createElement('div'); d.className = cls; editBar.appendChild(d); return d; };
+              const say = (cls, text, color) => { const e = document.createElement('span'); e.className = cls; e.textContent = text; e.style.color = color; return e; };
+              const top = line('edit-top');
               // সব ব্যাক বাটন সেটিংসের ব্যাক বাটনের মতো
               const back = iconButton(Icon.BACK, Lang.t('Back', 'ফিরে যান'), () => { editing = selecting = false; picked.clear(); renderEditBar(); renderChips(); renderBooks(); });
               back.classList.add('set-back'); back.replaceChildren(Icon.el(Icon.BACK, Palette.c.text, 40));
-              editBar.appendChild(back);
-              if (!selecting) { button(Lang.t('Select', 'সিলেক্ট'), () => { selecting = true; renderBooks(); }); return; }
-              const n = document.createElement('span'); n.textContent = Lang.t(picked.size + ' selected', Lang.num(picked.size) + ' টি বাছা'); editBar.appendChild(n);
-              button(Lang.t('Select All', 'সব বাছুন'), () => { const all = itemRows(); const every = all.every((r) => picked.has(r.dataset.id)); for (const r of all) if (every) picked.delete(r.dataset.id); else picked.add(r.dataset.id); renderBooks(); });
+              top.appendChild(back);
+              if (!selecting) { top.appendChild(say('edit-hint', Lang.t('Hold and drag to arrange', 'চেপে ধরে টেনে সাজান'), Palette.c.muted)); return; }
+              const rows = itemRows(), every = rows.length > 0 && rows.every((r) => picked.has(r.dataset.id));
+              const all = Ui.button(every ? Lang.t('Cancel All', 'সব বাতিল') : Lang.t('Select All', 'সব সিলেক্ট'), 0);
+              all.onclick = () => { for (const r of rows) if (every) picked.delete(r.dataset.id); else picked.add(r.dataset.id); renderBooks(); };
+              top.append(say('edit-count', Lang.t(picked.size + ' selected', Lang.num(picked.size) + ' টি বাছা হয়েছে'), Palette.c.text), all);
               if (!picked.size) return;
-              button(Lang.t('Move', 'সরান'), movePicked);
-              button(Lang.t('Delete', 'মুছুন'), deletePicked, 'danger');
+              const acts = line('edit-acts');
+              const move = Ui.button(Lang.t('Move To Another Category', 'অন্য বিভাগে নিন'), 0); move.onclick = movePicked;
+              const del = Ui.button(Lang.t('Delete', 'মুছুন'), 2); del.onclick = deletePicked;
+              acts.append(move, del);
             }
             function movePicked() {
               const bs = books.filter((b) => picked.has(b.id)), fs = folders.filter((f) => picked.has(f.id));
@@ -3214,16 +3725,19 @@ jobs:
                   picked.clear(); await refresh(); renderBooks();
                 } });
             }
+            // phone dlSel: kept while Settings is open, cleared when the mode changes
+            const kept = { mode: '', set: new Set() };
+            function pickMode(mode) { if (kept.mode !== mode) kept.set.clear(); kept.mode = mode; }
             function openImportExport() {
-              const pc = Lang.t('Export to Storage', 'স্টোরেজে এক্সপোর্ট'), others = Lang.t('Export to Others', 'অন্যদের কাছে এক্সপোর্ট'), toDrive = Lang.t('Export to Drive', 'ড্রাইভে এক্সপোর্ট');
+              const pc = Lang.t('Export To PC', 'পিসিতে এক্সপোর্ট'), others = Lang.t('Export To Others', 'অন্যদের কাছে এক্সপোর্ট'), toDrive = Lang.t('Export to Drive', 'ড্রাইভে এক্সপোর্ট');
               Ui.choose({ headIcon: Icon.SWAP, title: Lang.t('Import / Export', 'ইমপোর্ট / এক্সপোর্ট'),
                 items: [pc, others, Lang.t('Import/Export to Drive', 'ড্রাইভে ইমপোর্ট/এক্সপোর্ট')],
                 icons: [Icon.DOWNLOAD, Icon.SEND, Icon.CLOUD],
                 pick: (w) => {
-                  if (w === 0) exportTree(pc, Lang.t('Download', 'ডাউনলোড'), async (l) => { await exportList(l, false); return true; });
-                  else if (w === 1) exportTree(others, Lang.t('Share', 'শেয়ার'), async (l) => { await exportList(l, true); return true; });
+                  if (w === 0) pickMode('phone'), exportTree(pc, Lang.t('Download', 'ডাউনলোড'), async (l, clear) => { askPhone(l, clear); return false; }, true);
+                  else if (w === 1) pickMode('share'), exportTree(others, Lang.t('Share', 'শেয়ার'), async (l) => { askShare(l); return false; }, true);
                   else Ui.choose({ headIcon: Icon.CLOUD, title: Lang.t('Google Drive', 'গুগল ড্রাইভ'), items: [Lang.t('Import from Drive', 'ড্রাইভ থেকে ইমপোর্ট'), toDrive], icons: [Icon.CLOUD_DOWN, Icon.CLOUD_UP],
-                    pick: (d) => (d === 0 ? importBrowser() : exportTree(toDrive, Lang.t('Done', 'ডান'), driveExport)) });
+                    pick: (d) => (d === 0 ? importBrowser() : (pickMode('drive'), exportTree(toDrive, Lang.t('Done', 'ডান'), driveExport, true))) });
                 } });
             }
 
@@ -3263,8 +3777,8 @@ jobs:
             }
 
             // browse every category, nested category and folder; tick; then act
-            function exportTree(title, action, run) {
-              const chosen = new Set(), stack = [];
+            function exportTree(title, action, run, phone) {
+              const chosen = phone ? kept.set : new Set(), stack = [];
               const p = page(() => { if (stack.length) { stack.pop(); draw(); } else p.close(); });
               const order = (l) => l.slice().sort((a, b) => (a.o >= 0 ? a.o : 1e9) - (b.o >= 0 ? b.o : 1e9));
               const inFolder = (f) => pageItems(f.cat, f.id).flatMap((x) => (x.title !== undefined ? [x] : inFolder(x)));
@@ -3273,18 +3787,36 @@ jobs:
               const flip = (l) => { const on = state(l) === 'all'; for (const b of l) { if (on) chosen.delete(b.id); else chosen.add(b.id); } draw(); };
               function draw() {
                 const at = stack[stack.length - 1];
-                const dirs = order(!at ? children('') : at.cat ? subFolders(at.cat, at.id) : children(at.id).concat(subFolders(at.id, '')));
+                let dirs = order(!at ? children('') : at.cat ? subFolders(at.cat, at.id) : children(at.id).concat(subFolders(at.id, '')));
+                if (phone && at && !at.cat) dirs = order(children(at.id)).concat(order(subFolders(at.id, '')));
                 const own = order(!at ? [] : at.cat ? inCat(at.cat).filter((b) => folderOf(b) === at.id) : inCat(at.id).filter((b) => folderOf(b) === ''));
                 const all = !at ? children('').flatMap(inTree) : at.cat ? inFolder(at) : inTree(at);
                 const tools = el('div', 'row');
                 if (all.length) tools.append(el('button', 'btn', (state(all) === 'all' ? Lang.t('Deselect All', 'সব বাদ দিন') : Lang.t('Select All', 'সব বাছুন')) + ' (' + Lang.num(all.length) + ')', () => flip(all)));
-                if (own.length && dirs.length) tools.append(el('button', 'btn', Lang.t('Select Only Books', 'শুধু বই বাছুন'), () => {
+                if (!phone && own.length && dirs.length) tools.append(el('button', 'btn', Lang.t('Select Only Books', 'শুধু বই বাছুন'), () => {
                   for (const b of all) chosen.delete(b.id);
                   for (const b of own) chosen.add(b.id);
                   draw();
                 }));
                 const list = el('div', 'tree-list');
-                if (at) {   // tick this to take the whole category / folder
+                if (phone && tools.firstChild) {   // long press (right click) on Select All
+                  tools.firstChild.classList.add('tree-all');
+                  const btn = tools.firstChild, flipAll = btn.onclick;
+                  let timer = 0, held = false;
+                  const only = () => Ui.choose({ headIcon: Icon.CHECK, title: Lang.t('Select All', 'সব বাছুন'),
+                    items: [Lang.t('Select Only Books', 'শুধু বই বাছুন')], icons: [Icon.BOOK], pick: () => {
+                      if (!own.length) { Ui.toast(Lang.t('No books directly here', 'এখানে সরাসরি কোনো বই নেই'), Ui.INFO); return; }
+                      for (const b of all) chosen.delete(b.id);
+                      for (const b of own) chosen.add(b.id);
+                      draw();
+                    } });
+                  const stop = () => clearTimeout(timer);
+                  btn.onpointerdown = (e) => { held = false; if (e.button === 0) timer = setTimeout(() => { held = true; only(); }, 500); };
+                  btn.onpointerup = btn.onpointerleave = btn.onpointercancel = stop;
+                  btn.onclick = (e) => { stop(); if (!held) flipAll.call(btn, e); };
+                  btn.oncontextmenu = (e) => { e.preventDefault(); stop(); only(); };
+                }
+                if (at && !phone) {   // tick this to take the whole category / folder
                   const r = pickRow((at.cat ? Lang.t('This folder: ', 'এই ফোল্ডার: ') : Lang.t('This category: ', 'এই বিভাগ: ')) + at.name, Icon.CHECK, state(all), () => flip(all));
                   r.classList.add('tree-this'); list.appendChild(r);
                 }
@@ -3292,15 +3824,15 @@ jobs:
                   const l = d.cat ? inFolder(d) : inTree(d);
                   list.appendChild(pickRow(d.name, Icon.FOLDER, state(l), () => flip(l), () => { stack.push(d); draw(); }));
                 }
-                for (const b of own) list.appendChild(pickRow(b.title, Icon.BOOK, state([b]), () => flip([b])));
+                for (const b of own) list.appendChild(pickRow(b.title, phone ? null : Icon.BOOK, state([b]), () => flip([b])));
                 if (!dirs.length && !own.length) list.appendChild(el('div', 'home-empty', Lang.t('Nothing here.', 'এখানে কিছু নেই।')));
-                const go = el('button', 'btn primary', action + (chosen.size ? ' (' + Lang.num(chosen.size) + ')' : ''), async () => {
+                const go = el('button', phone && !chosen.size ? 'btn tree-go' : 'btn primary', action + (chosen.size ? ' (' + Lang.num(chosen.size) + ')' : ''), async () => {
                   const picks = books.filter((b) => chosen.has(b.id));
                   if (!picks.length) { Ui.toast(Lang.t('Select books first', 'আগে বই বাছুন'), Ui.INFO); return; }
                   go.disabled = true;
-                  try { if (await run(picks)) chosen.clear(); } finally { draw(); }
+                  try { if (await run(picks, () => { chosen.clear(); draw(); })) chosen.clear(); } finally { draw(); }
                 });
-                const name = !at ? title : stack.map((x) => x.name).join('  >  ');
+                const name = !at ? title : phone && !at.cat ? fullName(at.id) : phone ? at.name : stack.map((x) => x.name).join('  >  ');
                 const top = p.ov.querySelector('.tree-list');
                 const y = top && top.dataset.at === name ? top.scrollTop : 0;
                 list.dataset.at = name;
@@ -3316,7 +3848,7 @@ jobs:
               const chosen = new Map(), stack = [];
               let items = [], message = '', loading = true, ticket = 0;
               const p = page(() => { if (stack.length) { stack.pop(); load(); } else { ticket++; p.close(); } });
-              const toggle = (n) => { if (!chosen.delete(n.id)) chosen.set(n.id, Object.assign({}, n, { up: stack.map((s) => ({ name: s.name, folder: s.folder, ord: s.ord })) })); };
+              const toggle = (n) => { if (!chosen.delete(n.id)) chosen.set(n.id, Object.assign({}, n, { up: stack.map((s) => ({ id: s.id, name: s.name, folder: s.folder, ord: s.ord })) })); };
               async function load() {
                 const mine = ++ticket, at = stack[stack.length - 1];
                 items = []; message = Lang.t('Loading…', 'লোড হচ্ছে…'); loading = true; draw();
@@ -3367,7 +3899,7 @@ jobs:
                 Ui.toast(m, r.failed ? Ui.WARN : Ui.OK);
               } catch (e) { driveFail(e.message); }
             }
-            return { show, resume, refresh, isBusy, select, openArrange, openImportExport, updateApp, sortMenu };
+            return { show, resume, refresh, isBusy, select, openArrange, openImportExport, clearPicks: () => pickMode(''), updateApp, sortMenu };
           })();
           BSHELF_EOF
           cat > src/renderer/icons.js <<'BSHELF_EOF'
@@ -3383,7 +3915,7 @@ jobs:
               UNDO: 15, REDO: 16, TRASH: 17, FOLDER: 18, BOOK: 19, CHECK: 20, INFO: 21, WARN: 22, LINE: 23, ARROW: 24,
               RECT: 25, OVAL: 26, TRIANGLE: 27, DOWNLOAD: 28, TEXT: 29, STICKER: 30,
               GEAR: 31,   // desktop only (Settings button)
-              CLOUD: 33, SEND: 34, SWAP: 35, CLOUD_UP: 38, CLOUD_DOWN: 39, GDRIVE: 40,
+              CLOUD: 33, SEND: 34, SWAP: 35, CLOUD_UP: 38, CLOUD_DOWN: 39, GDRIVE: 40, ZIP: 50, DUPLICATE: 51, CANCELX: 42,
             };
             let uid = 0;
             const S = 100, CX = 50, CY = 50, R = 22;
@@ -3528,6 +4060,11 @@ jobs:
                   }
                   break;
                 }
+                case K.CANCELX: {
+                  const at = (d) => px(1.45 * Math.cos(d * Math.PI / 180)) + ' ' + py(1.45 * Math.sin(d * Math.PI / 180));
+                  o.push('<path d="M' + at(-20) + 'A' + n(1.45 * R) + ' ' + n(1.45 * R) + ' 0 1 1 ' + at(300) + '"/>');
+                  line(-0.6, -0.6, 0.6, 0.6); line(-0.6, 0.6, 1.15, -1.15); break;
+                }
                 case K.DOWNLOAD:
                   line(0, -1.2, 0, 0.6); poly(false, -0.7, -0.05, 0, 0.7, 0.7, -0.05); line(-1.2, 1.3, 1.2, 1.3);
                   break;
@@ -3559,7 +4096,9 @@ jobs:
               const s = document.createElement('span');
               s.className = 'icon';
               s.style.width = s.style.height = (size || 28) + 'px';
-              s.innerHTML = svg(kind, color);
+              if (kind === K.ZIP || kind === K.DUPLICATE) {   // phone picture, tinted with the text colour
+                s.style.background = color; s.style.webkitMask = 'url(' + (kind === K.ZIP ? 'zip' : 'dup') + '.png) center / contain no-repeat';
+              } else s.innerHTML = svg(kind, color);
               return s;
             }
             return Object.assign({ svg, el }, K);
@@ -4113,6 +4652,7 @@ jobs:
             function open() {
               if (root) return;
               document.getElementById('app').inert = true;      // Home must not take clicks/Tab/Enter underneath
+              Home.clearPicks();
               document.addEventListener('keydown', onKey);
               build();
               showMenu();
@@ -4501,8 +5041,13 @@ jobs:
           .coming-soon { padding: 32px 48px; border-radius: 18px; background: var(--card); color: var(--text); font-size: 20px; }
           /* Reading mode: warm filter that cuts blue light */
           html.reading::after { content: ""; position: fixed; inset: 0; background: #FFD9A8; mix-blend-mode: multiply; pointer-events: none; z-index: 99999; }
-          .edit-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 16px; }
-          .edit-bar button.btn.danger { background: #E5322D; color: #fff; border-color: transparent; }
+          .edit-bar { width: 100%; max-width: 960px; margin: 0 auto; padding: 8px 16px; box-sizing: border-box; }
+          .edit-top, .edit-acts { display: flex; align-items: center; gap: 12px; }
+          .edit-acts { margin-top: 8px; }
+          .edit-acts button:first-child { flex: 2; }
+          .edit-acts button:last-child { flex: 1; }
+          .edit-hint { flex: 1; font-size: 13px; }
+          .edit-count { flex: 1; font-size: 15px; }
           .book-row.picked { outline: 2px solid var(--text); }
           .pick-mark { float: right; margin-left: auto; }
           .set-title { flex: 1; font-size: 22px; font-weight: 700; padding: 0 8px 0 14px; }
@@ -4605,7 +5150,8 @@ jobs:
           .tree-mark { width: 22px; height: 22px; flex: none; padding: 0; border-radius: 50%; border: 2px solid var(--muted); background: transparent; color: var(--bg); font-size: 13px; line-height: 1; cursor: pointer; }
           .tree-mark.some { border-color: var(--text); background: var(--muted); }
           .tree-mark.all { border-color: var(--text); background: var(--text); }
-          .tree .btn.primary { flex: none; }
+          .tree .btn.primary, .tree .btn.tree-go { flex: none; }
+          .tree .row .tree-all { flex: 1; }
           .tree .row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
           BSHELF_EOF
           cat > src/renderer/ui.js <<'BSHELF_EOF'
@@ -4647,11 +5193,9 @@ jobs:
             function toast(msg, type) {
               type = type == null ? OK : type;
               if (!msg) return;
-              const icon = type === WARN ? Icon.WARN : (type === INFO ? Icon.INFO : Icon.CHECK);
-              const t = h('div', 'ui-toast' + (type === PLAIN ? ' plain' : ''));
+                  const t = h('div', 'ui-toast' + ' plain');
               t.style.background = Palette.c.text; t.style.color = Palette.c.bg;
-              if (type !== PLAIN) t.appendChild(Icon.el(icon, Palette.c.bg, 28));
-              t.appendChild(h('span', 'ui-toast-msg', msg));
+                t.appendChild(h('span', 'ui-toast-msg', msg));
               document.body.appendChild(t);
               t.animate([{ opacity: 0, transform: 'translate(-50%,24px)' }, { opacity: 1, transform: 'translate(-50%,0)' }], { duration: 200, fill: 'forwards' });
               setTimeout(() => {
@@ -4723,7 +5267,7 @@ jobs:
             // ------------------------------------------------------------ confirm (strong = red delete style)
             function confirm(o) {
               const strong = !!o.strong;
-              const sh = shell(o.icon != null ? o.icon : (strong ? Icon.WARN : Icon.INFO), strong ? RED : Palette.c.text, o.title);
+              const sh = shell(o.icon != null ? o.icon : Icon.BOOK, strong ? RED : Palette.c.text, o.title);
               const m = txt(o.msg, 15, Palette.c.muted, false); m.className += ' ui-msg'; m.style.paddingBottom = '20px';
               sh.body.appendChild(m);
               const d = make(sh.root, true);
@@ -4768,7 +5312,7 @@ jobs:
                 row.appendChild(txt('›', 22, Palette.c.muted, false));
                 let timer = 0, held = false;
                 const stop = () => clearTimeout(timer);
-                const hold = () => { stop(); if (held || i !== o.longIdx || !o.onLong) return; held = true; d.dismiss(); o.onLong(); };
+                const hold = () => { stop(); if (held || ![].concat(o.longIdx).includes(i) || !o.onLong) return; held = true; d.dismiss(); o.onLong(i); };
                 row.onclick = () => { stop(); if (held) return; d.dismiss(); o.pick(i); };
                 row.onpointerdown = (e) => { if (e.button === 0) timer = setTimeout(hold, 500); };
                 row.onpointerup = row.onpointerleave = row.onpointercancel = stop;
@@ -4779,11 +5323,30 @@ jobs:
               return d;
             }
 
+            // phone askDuplicate
+            function duplicate(title) {
+              return new Promise((done) => {
+                const sh = shell(Icon.DUPLICATE, Palette.c.text, Lang.t('Same name found', 'একই নাম পাওয়া গেছে'));
+                const d = make(sh.root, false);
+                sh.body.appendChild(txt(Lang.t('“' + title + '” is already here. Do you want to keep this book?', '“' + title + '” আগে থেকেই আছে। এই বইটি রাখবেন?'), 14, Palette.c.muted, false));
+                const all = h('input'); all.type = 'checkbox';
+                const row = h('label'); row.style.display = 'block'; row.style.margin = '12px 0';
+                row.append(all, ' ' + Lang.t('Do the same for the rest', 'বাকিগুলোর জন্যও একই'));
+                sh.body.appendChild(row);
+                for (const [key, label] of [['replace', Lang.t('Replace', 'রিপ্লেস')], ['both', Lang.t('Keep both', 'দুটোই রাখুন')], ['skip', Lang.t("Don't add", 'যোগ নয়')]]) {
+                  const b = outline(label); b.style.width = '100%'; b.style.marginTop = '8px';
+                  b.onclick = () => { d.dismiss(); done([key, all.checked]); };
+                  sh.body.appendChild(b);
+                }
+              });
+            }
+
             // ------------------------------------------------------------ progress dialog
             function progress(title, onCancel) {
               const sh = shell(Icon.BOOK, Palette.c.text, title);
               const m = txt(Lang.t('Getting ready…', 'প্রস্তুত হচ্ছে…'), 14, Palette.c.muted, false);
               m.style.padding = '4px 0 16px'; m.style.whiteSpace = 'pre-line';
+              let left = null;
               sh.body.appendChild(m);
               const track = h('div', 'ui-bar'); track.style.background = Palette.c.line;
               const fill = h('div', 'ui-bar-fill'); fill.style.background = mainFill();
@@ -4796,7 +5359,11 @@ jobs:
               }
               const d = make(sh.root, false);
               return {
-                set(msg, percent) {
+                set(msg, percent, eta) {
+                  if (eta !== undefined) {   // phone: time left, above the right end of the bar
+                    if (!left) { left = txt('', 12, Palette.c.muted, false); left.style.textAlign = 'right'; left.style.paddingBottom = '4px'; track.before(left); }
+                    left.textContent = eta;
+                  }
                   m.textContent = msg; pc.textContent = Lang.num(Math.round(percent)) + '%';
                   fill.style.width = Math.max(0, Math.min(100, percent)) + '%';
                 },
@@ -4826,7 +5393,7 @@ jobs:
               v.animate([{ opacity: 0, transform: 'translateY(12px)' }, { opacity: 1, transform: 'translateY(0)' }], { duration: 220 });
             }
 
-            return { make, OK, INFO, WARN, PLAIN, RED, toast, confirm, input, choose, progress, button, slideOut, shrinkOut, fadeIn };
+            return { make, OK, INFO, WARN, PLAIN, RED, toast, confirm, input, choose, duplicate, progress, button, slideOut, shrinkOut, fadeIn };
           })();
           BSHELF_EOF
           cat > test/fakedrive.js <<'BSHELF_EOF'
@@ -5470,6 +6037,11 @@ jobs:
           # same app icon picture as the phone launcher (ic_fg.jpg)
           sed -n "/ic_fg.jpg <<'BOOKSHELF_EOF'/,/^BOOKSHELF_EOF/p" ../bookshelf-images.sh | sed '1d;$d' | tr -d '\r' | base64 -d > build/ic_fg.jpg
           test -s build/ic_fg.jpg
+          test -f ../bookshelf-icons.sh || { echo "bookshelf-icons.sh ফাইলটি রিপোজিটরির মূল ফোল্ডারে আপলোড করুন"; exit 1; }
+          sed -n '/static final String ZIP =/,/";\r*$/p' ../bookshelf-icons.sh | grep -o '"[^"]*"' | tr -d '"\r\n' | base64 -d > src/renderer/zip.png
+          test -s src/renderer/zip.png
+          sed -n '/static final String DUPLICATE =/,/";\r*$/p' ../bookshelf-icons.sh | grep -o '"[^"]*"' | tr -d '"\r\n' | base64 -d > src/renderer/dup.png
+          test -s src/renderer/dup.png
       - name: Write Google Drive config (from repository secrets)
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
